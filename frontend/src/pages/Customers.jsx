@@ -1,5 +1,4 @@
-
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   Plus,
   Search,
@@ -11,95 +10,86 @@ import {
   Store,
   Phone,
   Mail,
-  MapPin,
 } from 'lucide-react'
-
-const initialCustomers = [
-  {
-    id: 1,
-    shopName: 'New Sunrise Store',
-    contactPerson: 'Ram Bahadur',
-    phone: '9841000001',
-    email: 'sunrise@example.com',
-    address: 'Anbukhaireni, Tanahun',
-    panNumber: '123456789',
-    isActive: true,
-  },
-  {
-    id: 2,
-    shopName: 'Himalayan Mart',
-    contactPerson: 'Sita Gurung',
-    phone: '9841000002',
-    email: 'himalayan@example.com',
-    address: 'Dumre, Tanahun',
-    panNumber: '234567891',
-    isActive: true,
-  },
-  {
-    id: 3,
-    shopName: 'City Corner Shop',
-    contactPerson: 'Hari Shrestha',
-    phone: '9841000003',
-    email: 'citycorner@example.com',
-    address: 'Damauli, Tanahun',
-    panNumber: '345678912',
-    isActive: false,
-  },
-]
+import api from '../services/api'
 
 const emptyForm = {
-  shopName: '',
-  contactPerson: '',
+  shop_name: '',
+  contact_person: '',
   phone: '',
   email: '',
   address: '',
-  panNumber: '',
-  isActive: true,
+  pan_number: '',
+  is_active: true,
 }
 
 export default function Customers() {
-  const [customers, setCustomers] = useState(initialCustomers)
+  const [customers, setCustomers] = useState([])
   const [search, setSearch] = useState('')
   const [showModal, setShowModal] = useState(false)
   const [editingCustomer, setEditingCustomer] = useState(null)
   const [form, setForm] = useState(emptyForm)
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+
+  const fetchCustomers = async () => {
+    setLoading(true)
+    setError('')
+
+    try {
+      const response = await api.get('customers/')
+      setCustomers(response.data)
+    } catch (err) {
+      console.error(err)
+      setError('Unable to load customers. Please check the backend connection.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    fetchCustomers()
+  }, [])
 
   const filteredCustomers = useMemo(() => {
     const query = search.toLowerCase()
 
     return customers.filter((customer) =>
       [
-        customer.shopName,
-        customer.contactPerson,
+        customer.shop_name,
+        customer.contact_person,
         customer.phone,
-        customer.panNumber,
+        customer.pan_number,
         customer.address,
-      ].some((value) => value.toLowerCase().includes(query)),
+      ].some((value) => (value || '').toLowerCase().includes(query)),
     )
   }, [customers, search])
 
   const activeCount = customers.filter(
-    (customer) => customer.isActive,
+    (customer) => customer.is_active,
   ).length
 
   const openAddModal = () => {
     setEditingCustomer(null)
     setForm(emptyForm)
     setShowModal(true)
+    setError('')
   }
 
   const openEditModal = (customer) => {
     setEditingCustomer(customer)
     setForm({
-      shopName: customer.shopName,
-      contactPerson: customer.contactPerson,
-      phone: customer.phone,
-      email: customer.email,
-      address: customer.address,
-      panNumber: customer.panNumber,
-      isActive: customer.isActive,
+      shop_name: customer.shop_name || '',
+      contact_person: customer.contact_person || '',
+      phone: customer.phone || '',
+      email: customer.email || '',
+      address: customer.address || '',
+      pan_number: customer.pan_number || '',
+      is_active: customer.is_active,
     })
     setShowModal(true)
+    setError('')
   }
 
   const handleChange = (event) => {
@@ -111,62 +101,91 @@ export default function Customers() {
     }))
   }
 
-  const handleSubmit = (event) => {
+  const handleSubmit = async (event) => {
     event.preventDefault()
+    setSaving(true)
+    setError('')
 
     const customerData = {
       ...form,
-      shopName: form.shopName.trim(),
-      contactPerson: form.contactPerson.trim(),
+      shop_name: form.shop_name.trim(),
+      contact_person: form.contact_person.trim(),
       phone: form.phone.trim(),
       email: form.email.trim(),
       address: form.address.trim(),
-      panNumber: form.panNumber.trim(),
+      pan_number: form.pan_number.trim(),
     }
 
     const duplicate = customers.some(
       (customer) =>
-        customer.shopName.toLowerCase() ===
-          customerData.shopName.toLowerCase() &&
+        customer.shop_name.toLowerCase() ===
+          customerData.shop_name.toLowerCase() &&
         customer.id !== editingCustomer?.id,
     )
 
     if (duplicate) {
-      alert('A customer with this shop name already exists.')
+      setError('A customer with this shop name already exists.')
+      setSaving(false)
       return
     }
 
-    if (editingCustomer) {
-      setCustomers((previous) =>
-        previous.map((customer) =>
-          customer.id === editingCustomer.id
-            ? { ...customerData, id: customer.id }
-            : customer,
-        ),
-      )
-    } else {
-      setCustomers((previous) => [
-        ...previous,
-        {
-          ...customerData,
-          id: Date.now(),
-        },
-      ])
-    }
+    try {
+      if (editingCustomer) {
+        await api.put(
+          `customers/${editingCustomer.id}/`,
+          customerData,
+        )
+      } else {
+        await api.post('customers/', customerData)
+      }
 
-    setShowModal(false)
-    setForm(emptyForm)
-    setEditingCustomer(null)
+      setShowModal(false)
+      setForm(emptyForm)
+      setEditingCustomer(null)
+      await fetchCustomers()
+    } catch (err) {
+      console.error(err)
+
+      const responseData = err.response?.data
+
+      if (responseData && typeof responseData === 'object') {
+        const messages = Object.entries(responseData)
+          .map(([field, value]) => {
+            const message = Array.isArray(value)
+              ? value.join(' ')
+              : String(value)
+
+            return `${field}: ${message}`
+          })
+          .join('\n')
+
+        setError(messages || 'Unable to save customer.')
+      } else {
+        setError('Unable to save customer. Please try again.')
+      }
+    } finally {
+      setSaving(false)
+    }
   }
 
-  const handleDelete = (customer) => {
+  const handleDelete = async (customer) => {
     const confirmed = window.confirm(
-      `Are you sure you want to delete ${customer.shopName}?`,
+      `Are you sure you want to delete ${customer.shop_name}?`,
     )
 
-    if (confirmed) {
-      setCustomers((previous) =>
-        previous.filter((item) => item.id !== customer.id),
+    if (!confirmed) return
+
+    setError('')
+
+    try {
+      await api.delete(`customers/${customer.id}/`)
+      await fetchCustomers()
+    } catch (err) {
+      console.error(err)
+
+      setError(
+        err.response?.data?.detail ||
+          'Unable to delete customer.',
       )
     }
   }
@@ -245,98 +264,125 @@ export default function Customers() {
           </div>
         </div>
 
+        {/* Error */}
+        {error && !showModal && (
+          <div className="m-5 rounded-lg bg-red-50 p-4 text-sm text-red-700">
+            {error}
+          </div>
+        )}
+
         {/* Table */}
         <div className="overflow-x-auto">
           <table className="w-full min-w-[900px] text-left text-sm">
             <thead className="bg-slate-50 text-xs uppercase text-slate-500">
               <tr>
-                <th className="px-5 py-4 font-semibold">Customer / Shop</th>
-                <th className="px-5 py-4 font-semibold">Contact Person</th>
-                <th className="px-5 py-4 font-semibold">Contact Details</th>
-                <th className="px-5 py-4 font-semibold">PAN Number</th>
-                <th className="px-5 py-4 font-semibold">Status</th>
-                <th className="px-5 py-4 text-right font-semibold">Actions</th>
+                <th className="px-5 py-4 font-semibold">
+                  Customer / Shop
+                </th>
+                <th className="px-5 py-4 font-semibold">
+                  Contact Person
+                </th>
+                <th className="px-5 py-4 font-semibold">
+                  Contact Details
+                </th>
+                <th className="px-5 py-4 font-semibold">
+                  PAN Number
+                </th>
+                <th className="px-5 py-4 font-semibold">
+                  Status
+                </th>
+                <th className="px-5 py-4 text-right font-semibold">
+                  Actions
+                </th>
               </tr>
             </thead>
 
             <tbody className="divide-y divide-slate-100">
-              {filteredCustomers.map((customer) => (
-                <tr
-                  key={customer.id}
-                  className="transition hover:bg-slate-50"
-                >
-                  <td className="px-5 py-4">
-                    <div className="flex items-center gap-3">
-                      <div className="rounded-lg bg-blue-50 p-2 text-blue-600">
-                        <Store size={19} />
-                      </div>
-                      <div>
-                        <p className="font-semibold text-slate-800">
-                          {customer.shopName}
-                        </p>
-                        <p className="mt-1 text-xs text-slate-500">
-                          {customer.address}
-                        </p>
-                      </div>
-                    </div>
-                  </td>
-
-                  <td className="px-5 py-4 text-slate-700">
-                    {customer.contactPerson}
-                  </td>
-
-                  <td className="px-5 py-4">
-                    <div className="space-y-1.5">
-                      <p className="flex items-center gap-2 text-slate-700">
-                        <Phone size={14} className="text-slate-400" />
-                        {customer.phone}
-                      </p>
-                      <p className="flex items-center gap-2 text-xs text-slate-500">
-                        <Mail size={14} />
-                        {customer.email || 'Not provided'}
-                      </p>
-                    </div>
-                  </td>
-
-                  <td className="px-5 py-4 text-slate-600">
-                    {customer.panNumber || '—'}
-                  </td>
-
-                  <td className="px-5 py-4">
-                    <span
-                      className={`rounded-full px-3 py-1 text-xs font-medium ${
-                        customer.isActive
-                          ? 'bg-green-50 text-green-700'
-                          : 'bg-slate-100 text-slate-600'
-                      }`}
-                    >
-                      {customer.isActive ? 'Active' : 'Inactive'}
-                    </span>
-                  </td>
-
-                  <td className="px-5 py-4">
-                    <div className="flex justify-end gap-2">
-                      <button
-                        onClick={() => openEditModal(customer)}
-                        title="Edit customer"
-                        className="rounded-lg p-2 text-blue-600 transition hover:bg-blue-50"
-                      >
-                        <Pencil size={17} />
-                      </button>
-
-                      <button
-                        onClick={() => handleDelete(customer)}
-                        title="Delete customer"
-                        className="rounded-lg p-2 text-red-600 transition hover:bg-red-50"
-                      >
-                        <Trash2 size={17} />
-                      </button>
-                    </div>
+              {loading ? (
+                <tr>
+                  <td colSpan="6" className="px-5 py-12 text-center text-slate-500">
+                    Loading customers...
                   </td>
                 </tr>
-              ))}
+              ) : (
+                filteredCustomers.map((customer) => (
+                  <tr
+                    key={customer.id}
+                    className="transition hover:bg-slate-50"
+                  >
+                    <td className="px-5 py-4">
+                      <div className="flex items-center gap-3">
+                        <div className="rounded-lg bg-blue-50 p-2 text-blue-600">
+                          <Store size={19} />
+                        </div>
+                        <div>
+                          <p className="font-semibold text-slate-800">
+                            {customer.shop_name}
+                          </p>
+                          <p className="mt-1 text-xs text-slate-500">
+                            {customer.address}
+                          </p>
+                        </div>
+                      </div>
+                    </td>
 
-              {filteredCustomers.length === 0 && (
+                    <td className="px-5 py-4 text-slate-700">
+                      {customer.contact_person || '—'}
+                    </td>
+
+                    <td className="px-5 py-4">
+                      <div className="space-y-1.5">
+                        <p className="flex items-center gap-2 text-slate-700">
+                          <Phone size={14} className="text-slate-400" />
+                          {customer.phone}
+                        </p>
+                        <p className="flex items-center gap-2 text-xs text-slate-500">
+                          <Mail size={14} />
+                          {customer.email || 'Not provided'}
+                        </p>
+                      </div>
+                    </td>
+
+                    <td className="px-5 py-4 text-slate-600">
+                      {customer.pan_number || '—'}
+                    </td>
+
+                    <td className="px-5 py-4">
+                      <span
+                        className={`rounded-full px-3 py-1 text-xs font-medium ${
+                          customer.is_active
+                            ? 'bg-green-50 text-green-700'
+                            : 'bg-slate-100 text-slate-600'
+                        }`}
+                      >
+                        {customer.is_active ? 'Active' : 'Inactive'}
+                      </span>
+                    </td>
+
+                    <td className="px-5 py-4">
+                      <div className="flex justify-end gap-2">
+                        <button
+                          onClick={() => openEditModal(customer)}
+                          title="Edit customer"
+                          className="rounded-lg p-2 text-blue-600 transition hover:bg-blue-50"
+                        >
+                          <Pencil size={17} />
+                        </button>
+
+                        <button
+                          onClick={() => handleDelete(customer)}
+                          title="Delete customer"
+                          className="rounded-lg p-2 text-red-600 transition hover:bg-red-50"
+                        >
+                          <Trash2 size={17} />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))
+              )}
+
+              {!loading && filteredCustomers.length === 0 && (
                 <tr>
                   <td
                     colSpan="6"
@@ -385,8 +431,8 @@ export default function Customers() {
                     Shop / Customer Name *
                   </label>
                   <input
-                    name="shopName"
-                    value={form.shopName}
+                    name="shop_name"
+                    value={form.shop_name}
                     onChange={handleChange}
                     placeholder="Enter shop name"
                     className={inputClass}
@@ -396,15 +442,14 @@ export default function Customers() {
 
                 <div>
                   <label className="mb-1.5 block text-sm font-medium text-slate-700">
-                    Contact Person *
+                    Contact Person
                   </label>
                   <input
-                    name="contactPerson"
-                    value={form.contactPerson}
+                    name="contact_person"
+                    value={form.contact_person}
                     onChange={handleChange}
                     placeholder="Enter contact person"
                     className={inputClass}
-                    required
                   />
                 </div>
 
@@ -442,8 +487,8 @@ export default function Customers() {
                     PAN Number
                   </label>
                   <input
-                    name="panNumber"
-                    value={form.panNumber}
+                    name="pan_number"
+                    value={form.pan_number}
                     onChange={handleChange}
                     placeholder="Enter PAN number"
                     className={inputClass}
@@ -468,18 +513,27 @@ export default function Customers() {
               <label className="flex items-center gap-2 text-sm text-slate-700">
                 <input
                   type="checkbox"
-                  name="isActive"
-                  checked={form.isActive}
+                  name="is_active"
+                  checked={form.is_active}
                   onChange={handleChange}
                   className="h-4 w-4 rounded"
                 />
                 Active customer
               </label>
 
+              {error && (
+                <div className="whitespace-pre-line rounded-lg bg-red-50 p-3 text-sm text-red-700">
+                  {error}
+                </div>
+              )}
+
               <div className="flex justify-end gap-3 border-t border-slate-100 pt-4">
                 <button
                   type="button"
-                  onClick={() => setShowModal(false)}
+                  onClick={() => {
+                    setShowModal(false)
+                    setError('')
+                  }}
                   className="rounded-lg border border-slate-200 px-4 py-2.5 text-sm font-medium text-slate-600 hover:bg-slate-50"
                 >
                   Cancel
@@ -487,9 +541,14 @@ export default function Customers() {
 
                 <button
                   type="submit"
-                  className="rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-blue-700"
+                  disabled={saving}
+                  className="rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-60"
                 >
-                  {editingCustomer ? 'Update Customer' : 'Save Customer'}
+                  {saving
+                    ? 'Saving...'
+                    : editingCustomer
+                      ? 'Update Customer'
+                      : 'Save Customer'}
                 </button>
               </div>
             </form>

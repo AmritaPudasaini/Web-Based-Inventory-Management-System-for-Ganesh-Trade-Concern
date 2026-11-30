@@ -1,5 +1,5 @@
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   Plus,
   Search,
@@ -8,37 +8,7 @@ import {
   Tags,
   X,
 } from 'lucide-react'
-
-const initialCategories = [
-  {
-    id: 1,
-    name: 'Rum',
-    description: 'Rum-based alcoholic beverages.',
-    productCount: 12,
-    status: 'Active',
-  },
-  {
-    id: 2,
-    name: 'Whisky',
-    description: 'Whisky and related products.',
-    productCount: 18,
-    status: 'Active',
-  },
-  {
-    id: 3,
-    name: 'Vodka',
-    description: 'Vodka-based products.',
-    productCount: 8,
-    status: 'Active',
-  },
-  {
-    id: 4,
-    name: 'Beer',
-    description: 'Beer and malt beverages.',
-    productCount: 15,
-    status: 'Active',
-  },
-]
+import api from '../services/api'
 
 const emptyForm = {
   name: '',
@@ -46,16 +16,40 @@ const emptyForm = {
 }
 
 export default function Categories() {
-  const [categories, setCategories] = useState(initialCategories)
+  const [categories, setCategories] = useState([])
   const [search, setSearch] = useState('')
   const [isModalOpen, setIsModalOpen] = useState(false)
   const [formData, setFormData] = useState(emptyForm)
   const [editingId, setEditingId] = useState(null)
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+
+  async function loadCategories() {
+    try {
+      setLoading(true)
+      setError('')
+
+      const response = await api.get('categories/')
+      setCategories(response.data.results || response.data)
+    } catch (err) {
+      setError(
+        err.response?.data?.detail ||
+        'Failed to load categories. Please check the backend server.'
+      )
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    loadCategories()
+  }, [])
 
   const filteredCategories = categories.filter((category) =>
-    `${category.name} ${category.description}`
+    `${category.name} ${category.description || ''}`
       .toLowerCase()
-      .includes(search.toLowerCase()),
+      .includes(search.toLowerCase())
   )
 
   function handleChange(e) {
@@ -70,71 +64,100 @@ export default function Categories() {
   function openAddModal() {
     setFormData(emptyForm)
     setEditingId(null)
+    setError('')
     setIsModalOpen(true)
   }
 
   function openEditModal(category) {
     setFormData({
       name: category.name,
-      description: category.description,
+      description: category.description || '',
     })
 
     setEditingId(category.id)
+    setError('')
     setIsModalOpen(true)
   }
 
-  function handleSubmit(e) {
+  async function handleSubmit(e) {
     e.preventDefault()
+
+    const trimmedName = formData.name.trim()
+
+    if (!trimmedName) {
+      setError('Category name is required.')
+      return
+    }
 
     const duplicate = categories.some(
       (category) =>
-        category.name.toLowerCase() === formData.name.trim().toLowerCase() &&
-        category.id !== editingId,
+        category.name.toLowerCase() === trimmedName.toLowerCase() &&
+        category.id !== editingId
     )
 
     if (duplicate) {
-      alert('This category already exists.')
+      setError('This category already exists.')
       return
     }
 
-    if (editingId !== null) {
-      setCategories((prev) =>
-        prev.map((category) =>
-          category.id === editingId
-            ? { ...category, ...formData, name: formData.name.trim() }
-            : category,
-        ),
-      )
-    } else {
-      setCategories((prev) => [
-        ...prev,
-        {
-          id: Date.now(),
-          name: formData.name.trim(),
-          description: formData.description,
-          productCount: 0,
-          status: 'Active',
-        },
-      ])
-    }
+    try {
+      setSaving(true)
+      setError('')
 
-    setIsModalOpen(false)
-    setFormData(emptyForm)
-    setEditingId(null)
+      const payload = {
+        name: trimmedName,
+        description: formData.description.trim(),
+      }
+
+      if (editingId !== null) {
+        await api.put(`categories/${editingId}/`, payload)
+      } else {
+        await api.post('categories/', payload)
+      }
+
+      setIsModalOpen(false)
+      setFormData(emptyForm)
+      setEditingId(null)
+
+      await loadCategories()
+    } catch (err) {
+      const data = err.response?.data
+
+      setError(
+        data?.name?.[0] ||
+        data?.detail ||
+        data?.non_field_errors?.[0] ||
+        'Unable to save category. Please try again.'
+      )
+    } finally {
+      setSaving(false)
+    }
   }
 
-  function handleDelete(id) {
+  async function handleDelete(id) {
     const category = categories.find((item) => item.id === id)
 
-    if (category.productCount > 0) {
-      alert('This category contains products and cannot be deleted yet.')
+    if (!window.confirm(`Are you sure you want to delete "${category.name}"?`)) {
       return
     }
 
-    if (window.confirm('Are you sure you want to delete this category?')) {
-      setCategories((prev) => prev.filter((item) => item.id !== id))
+    try {
+      setError('')
+      await api.delete(`categories/${id}/`)
+      await loadCategories()
+    } catch (err) {
+      const data = err.response?.data
+
+      setError(
+        data?.detail ||
+        'Unable to delete this category. It may contain products.'
+      )
     }
   }
+
+  const activeCount = categories.filter(
+    (category) => category.is_active
+  ).length
 
   return (
     <div className="space-y-6">
@@ -158,6 +181,13 @@ export default function Categories() {
           Add Category
         </button>
       </div>
+
+      {/* Error Message */}
+      {error && !isModalOpen && (
+        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+          {error}
+        </div>
+      )}
 
       {/* Summary */}
       <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
@@ -185,7 +215,7 @@ export default function Categories() {
             <div>
               <p className="text-sm text-slate-500">Active Categories</p>
               <h2 className="text-2xl font-bold text-slate-800">
-                {categories.filter((item) => item.status === 'Active').length}
+                {activeCount}
               </h2>
             </div>
           </div>
@@ -222,57 +252,73 @@ export default function Categories() {
             </thead>
 
             <tbody>
-              {filteredCategories.map((category) => (
-                <tr
-                  key={category.id}
-                  className="border-t border-slate-100 hover:bg-slate-50"
-                >
-                  <td className="px-5 py-4 font-medium text-slate-800">
-                    {category.name}
-                  </td>
-
-                  <td className="px-5 py-4 text-slate-600">
-                    {category.description || '—'}
-                  </td>
-
-                  <td className="px-5 py-4 text-slate-600">
-                    {category.productCount}
-                  </td>
-
-                  <td className="px-5 py-4">
-                    <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700">
-                      {category.status}
-                    </span>
-                  </td>
-
-                  <td className="px-5 py-4">
-                    <div className="flex items-center gap-2">
-                      <button
-                        onClick={() => openEditModal(category)}
-                        title="Edit category"
-                        className="rounded-lg p-2 text-blue-600 hover:bg-blue-50"
-                      >
-                        <Pencil size={17} />
-                      </button>
-
-                      <button
-                        onClick={() => handleDelete(category.id)}
-                        title="Delete category"
-                        className="rounded-lg p-2 text-red-500 hover:bg-red-50"
-                      >
-                        <Trash2 size={17} />
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-
-              {filteredCategories.length === 0 && (
+              {loading ? (
                 <tr>
                   <td colSpan={5} className="px-5 py-12 text-center text-slate-500">
-                    No categories found.
+                    Loading categories...
                   </td>
                 </tr>
+              ) : (
+                <>
+                  {filteredCategories.map((category) => (
+                    <tr
+                      key={category.id}
+                      className="border-t border-slate-100 hover:bg-slate-50"
+                    >
+                      <td className="px-5 py-4 font-medium text-slate-800">
+                        {category.name}
+                      </td>
+
+                      <td className="px-5 py-4 text-slate-600">
+                        {category.description || '—'}
+                      </td>
+
+                      <td className="px-5 py-4 text-slate-600">
+                        {category.product_count ?? 0}
+                      </td>
+
+                      <td className="px-5 py-4">
+                        <span
+                          className={`rounded-full px-2.5 py-1 text-xs font-medium ${
+                            category.is_active
+                              ? 'bg-emerald-50 text-emerald-700'
+                              : 'bg-slate-100 text-slate-600'
+                          }`}
+                        >
+                          {category.is_active ? 'Active' : 'Inactive'}
+                        </span>
+                      </td>
+
+                      <td className="px-5 py-4">
+                        <div className="flex items-center gap-2">
+                          <button
+                            onClick={() => openEditModal(category)}
+                            title="Edit category"
+                            className="rounded-lg p-2 text-blue-600 hover:bg-blue-50"
+                          >
+                            <Pencil size={17} />
+                          </button>
+
+                          <button
+                            onClick={() => handleDelete(category.id)}
+                            title="Delete category"
+                            className="rounded-lg p-2 text-red-500 hover:bg-red-50"
+                          >
+                            <Trash2 size={17} />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+
+                  {filteredCategories.length === 0 && (
+                    <tr>
+                      <td colSpan={5} className="px-5 py-12 text-center text-slate-500">
+                        No categories found.
+                      </td>
+                    </tr>
+                  )}
+                </>
               )}
             </tbody>
           </table>
@@ -295,7 +341,10 @@ export default function Categories() {
               </div>
 
               <button
-                onClick={() => setIsModalOpen(false)}
+                onClick={() => {
+                  setIsModalOpen(false)
+                  setError('')
+                }}
                 className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"
               >
                 <X size={20} />
@@ -303,6 +352,12 @@ export default function Categories() {
             </div>
 
             <form onSubmit={handleSubmit} className="space-y-5 p-6">
+              {error && (
+                <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+                  {error}
+                </div>
+              )}
+
               <div>
                 <label className="mb-2 block text-sm font-medium text-slate-700">
                   Category Name *
@@ -336,7 +391,10 @@ export default function Categories() {
               <div className="flex justify-end gap-3 border-t border-slate-100 pt-5">
                 <button
                   type="button"
-                  onClick={() => setIsModalOpen(false)}
+                  onClick={() => {
+                    setIsModalOpen(false)
+                    setError('')
+                  }}
                   className="rounded-lg border border-slate-200 px-4 py-2.5 text-sm font-medium text-slate-600 hover:bg-slate-50"
                 >
                   Cancel
@@ -344,9 +402,14 @@ export default function Categories() {
 
                 <button
                   type="submit"
-                  className="rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-blue-700"
+                  disabled={saving}
+                  className="rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
                 >
-                  {editingId !== null ? 'Update Category' : 'Save Category'}
+                  {saving
+                    ? 'Saving...'
+                    : editingId !== null
+                      ? 'Update Category'
+                      : 'Save Category'}
                 </button>
               </div>
             </form>
