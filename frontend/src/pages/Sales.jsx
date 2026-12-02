@@ -1,5 +1,5 @@
 
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   Plus,
   Search,
@@ -11,52 +11,9 @@ import {
   FileText,
   X,
   Trash,
+  RefreshCw,
 } from 'lucide-react'
-
-const initialCustomers = [
-  { id: 1, shopName: 'New Sunrise Store' },
-  { id: 2, shopName: 'Himalayan Mart' },
-  { id: 3, shopName: 'City Corner Shop' },
-]
-
-const initialProducts = [
-  {
-    id: 1,
-    name: 'Khukuri Rum',
-    sku: 'RUM-001',
-    baseUnit: 'bottle',
-    unitsPerCarton: 12,
-    sellingPrice: 1500,
-    availableStock: 162,
-  },
-  {
-    id: 2,
-    name: '8848 Vodka',
-    sku: 'VOD-001',
-    baseUnit: 'bottle',
-    unitsPerCarton: 12,
-    sellingPrice: 1800,
-    availableStock: 120,
-  },
-  {
-    id: 3,
-    name: 'Signature Whisky',
-    sku: 'WHI-001',
-    baseUnit: 'bottle',
-    unitsPerCarton: 12,
-    sellingPrice: 2200,
-    availableStock: 96,
-  },
-  {
-    id: 4,
-    name: 'Tuborg Beer',
-    sku: 'BEER-001',
-    baseUnit: 'bottle',
-    unitsPerCarton: 12,
-    sellingPrice: 350,
-    availableStock: 240,
-  },
-]
+import api from '../services/api'
 
 const emptyItem = {
   productId: '',
@@ -79,76 +36,78 @@ const formatCurrency = (amount) =>
     maximumFractionDigits: 2,
   })}`
 
-const getItemDetails = (item, products) => {
-  const product = products.find(
-    (product) => product.id === Number(item.productId),
+const getErrorMessage = (error) => {
+  const data = error.response?.data
+
+  if (!data) return 'Unable to connect to the server.'
+
+  if (typeof data.detail === 'string') return data.detail
+
+  if (typeof data === 'string') return data
+
+  return Object.entries(data)
+    .map(([key, value]) => {
+      const message = Array.isArray(value)
+        ? value.join(', ')
+        : typeof value === 'object'
+          ? JSON.stringify(value)
+          : value
+
+      return `${key}: ${message}`
+    })
+    .join('\n')
+}
+
+const mapCustomer = (customer) => ({
+  id: customer.id,
+  shopName: customer.shop_name,
+})
+
+const mapProduct = (product, stockRecords) => {
+  const stock = stockRecords.find(
+    (item) => item.product_id === product.id,
   )
 
-  if (!product || !item.quantity || Number(item.quantity) <= 0) {
-    return {
-      product: product || null,
-      baseQuantity: 0,
-      conversionFactor: 0,
-      total: 0,
-    }
-  }
-
-  const conversionFactor =
-    item.saleUnit === 'carton' && product.baseUnit === 'bottle'
-      ? Number(product.unitsPerCarton)
-      : 1
-
-  const baseQuantity = Number(item.quantity) * conversionFactor
-  const total = baseQuantity * Number(item.unitPrice || 0)
-
   return {
-    product,
-    baseQuantity,
-    conversionFactor,
-    total,
+    id: product.id,
+    name: product.name,
+    sku: product.sku,
+    baseUnit: product.base_unit,
+    unitsPerCarton: Number(product.units_per_carton || 12),
+    sellingPrice: Number(product.selling_price || 0),
+    availableStock: Number(stock?.current_stock || 0),
   }
 }
 
-export default function Sales() {
-  const [sales, setSales] = useState([
-    {
-      id: 1,
-      invoiceNumber: 'SAL-001',
-      customerId: 1,
-      saleDate: '2026-11-20',
-      status: 'completed',
-      total: 36000,
-      notes: 'Regular shop order',
-      items: [
-        {
-          productId: 1,
-          quantity: 2,
-          saleUnit: 'carton',
-          unitPrice: 1500,
-        },
-      ],
-    },
-    {
-      id: 2,
-      invoiceNumber: 'SAL-002',
-      customerId: 2,
-      saleDate: '2026-11-22',
-      status: 'draft',
-      total: 18000,
-      notes: '',
-      items: [
-        {
-          productId: 2,
-          quantity: 10,
-          saleUnit: 'bottle',
-          unitPrice: 1800,
-        },
-      ],
-    },
-  ])
+const mapSale = (sale) => ({
+  id: sale.id,
+  invoiceNumber: sale.invoice_number,
+  customerId: sale.customer,
+  customerName: sale.customer_name || '',
+  saleDate: sale.sale_date,
+  status: sale.status,
+  notes: sale.notes || '',
+  items: (sale.items || []).map((item) => ({
+    id: item.id,
+    productId: item.product,
+    productName: item.product_name || '',
+    quantity: Number(item.quantity),
+    saleUnit: item.sale_unit,
+    unitPrice: Number(item.unit_price),
+    baseQuantity: Number(item.base_quantity || 0),
+    conversionFactor: Number(item.conversion_factor || 1),
+    totalPrice: Number(item.total_price || 0),
+  })),
+})
 
-  const [customers] = useState(initialCustomers)
-  const [products] = useState(initialProducts)
+export default function Sales() {
+  const [sales, setSales] = useState([])
+  const [customers, setCustomers] = useState([])
+  const [products, setProducts] = useState([])
+
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
 
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState('all')
@@ -161,6 +120,93 @@ export default function Sales() {
 
   const [form, setForm] = useState(emptyForm)
 
+  // ==========================================
+  // LOAD BACKEND DATA
+  // ==========================================
+
+  const loadData = async () => {
+    setLoading(true)
+    setError('')
+
+    try {
+      const [
+        salesResponse,
+        customersResponse,
+        productsResponse,
+        stockResponse,
+      ] = await Promise.all([
+        api.get('sales/'),
+        api.get('customers/'),
+        api.get('products/'),
+        api.get('stock/'),
+      ])
+
+      const stockRecords = stockResponse.data
+
+      setSales(salesResponse.data.map(mapSale))
+
+      setCustomers(
+        customersResponse.data
+          .filter((customer) => customer.is_active)
+          .map(mapCustomer),
+      )
+
+      setProducts(
+        productsResponse.data
+          .filter((product) => product.is_active)
+          .map((product) => mapProduct(product, stockRecords)),
+      )
+    } catch (err) {
+      setError(getErrorMessage(err))
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    loadData()
+  }, [])
+
+  // ==========================================
+  // CALCULATIONS
+  // ==========================================
+
+  const getItemDetails = (item, productList = products) => {
+    const product = productList.find(
+      (product) => product.id === Number(item.productId),
+    )
+
+    if (!product || !item.quantity || Number(item.quantity) <= 0) {
+      return {
+        product: product || null,
+        baseQuantity: 0,
+        conversionFactor: 0,
+        total: 0,
+      }
+    }
+
+    const conversionFactor =
+      item.saleUnit === 'carton' && product.baseUnit === 'bottle'
+        ? product.unitsPerCarton
+        : 1
+
+    const baseQuantity = Number(item.quantity) * conversionFactor
+    const total = Number(item.quantity) * Number(item.unitPrice || 0)
+
+    return {
+      product,
+      baseQuantity,
+      conversionFactor,
+      total,
+    }
+  }
+
+  const calculateTotal = (items) =>
+    items.reduce(
+      (sum, item) => sum + getItemDetails(item).total,
+      0,
+    )
+
   const filteredSales = useMemo(() => {
     return sales.filter((sale) => {
       const customer = customers.find(
@@ -170,8 +216,10 @@ export default function Sales() {
       const query = search.toLowerCase()
 
       const matchesSearch =
-        sale.invoiceNumber.toLowerCase().includes(query) ||
-        (customer?.shopName || '').toLowerCase().includes(query)
+        (sale.invoiceNumber || '').toLowerCase().includes(query) ||
+        (customer?.shopName || sale.customerName || '')
+          .toLowerCase()
+          .includes(query)
 
       const matchesStatus =
         statusFilter === 'all' || sale.status === statusFilter
@@ -185,7 +233,11 @@ export default function Sales() {
   )
 
   const totalSalesValue = completedSales.reduce(
-    (sum, sale) => sum + sale.total,
+    (sum, sale) =>
+      sum + sale.items.reduce(
+        (itemSum, item) => itemSum + item.totalPrice,
+        0,
+      ),
     0,
   )
 
@@ -193,11 +245,9 @@ export default function Sales() {
     (sale) => sale.status === 'draft',
   ).length
 
-  const calculateTotal = (items) =>
-    items.reduce(
-      (sum, item) => sum + getItemDetails(item, products).total,
-      0,
-    )
+  // ==========================================
+  // FORM HANDLING
+  // ==========================================
 
   const openAddModal = () => {
     setEditingSale(null)
@@ -209,6 +259,7 @@ export default function Sales() {
       items: [{ ...emptyItem }],
     })
 
+    setError('')
     setShowModal(true)
   }
 
@@ -226,13 +277,14 @@ export default function Sales() {
       saleDate: sale.saleDate,
       notes: sale.notes || '',
       items: sale.items.map((item) => ({
-        ...item,
         productId: String(item.productId),
         quantity: String(item.quantity),
+        saleUnit: item.saleUnit,
         unitPrice: String(item.unitPrice),
       })),
     })
 
+    setError('')
     setShowModal(true)
   }
 
@@ -262,6 +314,9 @@ export default function Sales() {
         updatedItems[index].unitPrice = product
           ? String(product.sellingPrice)
           : ''
+
+        updatedItems[index].saleUnit =
+          product?.baseUnit === 'bottle' ? 'carton' : product?.baseUnit || ''
       }
 
       return {
@@ -287,16 +342,21 @@ export default function Sales() {
     }))
   }
 
-  const handleSubmit = (event) => {
+  // ==========================================
+  // CREATE / UPDATE SALE
+  // ==========================================
+
+  const handleSubmit = async (event) => {
     event.preventDefault()
+    setError('')
 
     if (!form.customerId) {
-      alert('Please select a customer.')
+      setError('Please select a customer.')
       return
     }
 
-    if (form.items.length === 0) {
-      alert('Please add at least one product.')
+    if (!form.items.length) {
+      setError('Please add at least one product.')
       return
     }
 
@@ -311,12 +371,14 @@ export default function Sales() {
         Number(item.quantity) <= 0 ||
         item.unitPrice === '' ||
         Number(item.unitPrice) < 0 ||
-        (item.saleUnit === 'carton' && product.baseUnit !== 'bottle')
+        !item.saleUnit ||
+        (item.saleUnit === 'carton' && product.baseUnit !== 'bottle') ||
+        (item.saleUnit !== 'carton' && item.saleUnit !== product.baseUnit)
       )
     })
 
     if (invalidItem) {
-      alert('Please check all product, quantity, unit and price fields.')
+      setError('Please check all product, quantity, unit and price fields.')
       return
     }
 
@@ -328,77 +390,75 @@ export default function Sales() {
     )
 
     if (duplicateInvoice) {
-      alert('This invoice number already exists.')
+      setError('This invoice number already exists.')
       return
     }
 
-    const insufficientStock = form.items.some((item) => {
-      const details = getItemDetails(item, products)
-      return details.baseQuantity > details.product.availableStock
-    })
-
-    if (insufficientStock) {
-      alert('Requested quantity exceeds the available sample stock.')
-      return
-    }
-
-    const saleData = {
-      invoiceNumber: form.invoiceNumber.trim(),
-      customerId: Number(form.customerId),
-      saleDate: form.saleDate,
+    const payload = {
+      invoice_number: form.invoiceNumber.trim(),
+      customer: Number(form.customerId),
+      sale_date: form.saleDate,
       notes: form.notes.trim(),
-      status: 'draft',
       items: form.items.map((item) => ({
-        productId: Number(item.productId),
+        product: Number(item.productId),
         quantity: Number(item.quantity),
-        saleUnit: item.saleUnit,
-        unitPrice: Number(item.unitPrice),
+        sale_unit: item.saleUnit,
+        unit_price: Number(item.unitPrice),
       })),
-      total: calculateTotal(form.items),
     }
 
-    if (editingSale) {
-      setSales((previous) =>
-        previous.map((sale) =>
-          sale.id === editingSale.id
-            ? { ...saleData, id: sale.id }
-            : sale,
-        ),
-      )
-    } else {
-      setSales((previous) => [
-        ...previous,
-        {
-          ...saleData,
-          id: Date.now(),
-        },
-      ])
-    }
+    setSaving(true)
 
-    setShowModal(false)
-    setEditingSale(null)
-    setForm(emptyForm)
+    try {
+      if (editingSale) {
+        await api.patch(`sales/${editingSale.id}/`, payload)
+      } else {
+        await api.post('sales/', payload)
+      }
+
+      setShowModal(false)
+      setEditingSale(null)
+      setForm(emptyForm)
+
+      await loadData()
+    } catch (err) {
+      setError(getErrorMessage(err))
+    } finally {
+      setSaving(false)
+    }
   }
 
-  const completeSale = (sale) => {
+  // ==========================================
+  // COMPLETE SALE
+  // ==========================================
+
+  const completeSale = async (sale) => {
     if (sale.status !== 'draft') return
 
     const confirmed = window.confirm(
-      `Complete sale ${sale.invoiceNumber}? This will mark the sale as completed.`,
+      `Complete sale ${sale.invoiceNumber}? This will deduct the sold quantities from inventory.`,
     )
 
     if (!confirmed) return
 
-    setSales((previous) =>
-      previous.map((item) =>
-        item.id === sale.id
-          ? { ...item, status: 'completed' }
-          : item,
-      ),
-    )
+    setError('')
+
+    try {
+      await api.post(`sales/${sale.id}/complete/`)
+      await loadData()
+      alert('Sale completed successfully. Stock has been updated.')
+    } catch (err) {
+      const message = getErrorMessage(err)
+      setError(message)
+      alert(message)
+    }
   }
 
-  const cancelSale = (sale) => {
+  // ==========================================
+  // CANCEL SALE
+  // ==========================================
+
+  const cancelSale = async (sale) => {
     if (sale.status !== 'draft') {
       alert('Only draft sales can be cancelled.')
       return
@@ -410,16 +470,21 @@ export default function Sales() {
 
     if (!confirmed) return
 
-    setSales((previous) =>
-      previous.map((item) =>
-        item.id === sale.id
-          ? { ...item, status: 'cancelled' }
-          : item,
-      ),
-    )
+    try {
+      await api.post(`sales/${sale.id}/cancel/`)
+      await loadData()
+    } catch (err) {
+      const message = getErrorMessage(err)
+      setError(message)
+      alert(message)
+    }
   }
 
-  const deleteSale = (sale) => {
+  // ==========================================
+  // DELETE SALE
+  // ==========================================
+
+  const deleteSale = async (sale) => {
     if (sale.status !== 'draft') {
       alert('Only draft sales can be deleted.')
       return
@@ -431,19 +496,33 @@ export default function Sales() {
 
     if (!confirmed) return
 
-    setSales((previous) =>
-      previous.filter((item) => item.id !== sale.id),
-    )
+    try {
+      await api.delete(`sales/${sale.id}/`)
+      await loadData()
+    } catch (err) {
+      const message = getErrorMessage(err)
+      setError(message)
+      alert(message)
+    }
   }
+
+  // ==========================================
+  // DETAILS
+  // ==========================================
 
   const openDetails = (sale) => {
     setSelectedSale(sale)
     setShowDetails(true)
   }
 
-  const getCustomerName = (customerId) =>
+  const getCustomerName = (customerId, fallback = '') =>
     customers.find((customer) => customer.id === customerId)
-      ?.shopName || 'Unknown customer'
+      ?.shopName || fallback || 'Unknown customer'
+
+  const getProductName = (item) =>
+    products.find((product) => product.id === item.productId)?.name ||
+    item.productName ||
+    'Unknown product'
 
   const getStatusClass = (status) => {
     const classes = {
@@ -458,8 +537,24 @@ export default function Sales() {
   const inputClass =
     'w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100'
 
+  // ==========================================
+  // RENDER
+  // ==========================================
+
   return (
     <div className="space-y-6">
+
+      {error && (
+        <div className="whitespace-pre-line rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+          {error}
+          <button
+            onClick={() => setError('')}
+            className="ml-3 font-semibold underline"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* Summary Cards */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
@@ -508,7 +603,6 @@ export default function Sales() {
 
       {/* Sales Records */}
       <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
-
         <div className="flex flex-col gap-4 border-b border-slate-100 p-5 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <h2 className="text-lg font-semibold text-slate-800">
@@ -519,13 +613,24 @@ export default function Sales() {
             </p>
           </div>
 
-          <button
-            onClick={openAddModal}
-            className="flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-medium text-white hover:bg-blue-700"
-          >
-            <Plus size={18} />
-            New Sale
-          </button>
+          <div className="flex gap-2">
+            <button
+              onClick={loadData}
+              disabled={loading}
+              title="Refresh sales"
+              className="rounded-lg border border-slate-200 p-2.5 text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+            >
+              <RefreshCw size={18} />
+            </button>
+
+            <button
+              onClick={openAddModal}
+              className="flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-medium text-white hover:bg-blue-700"
+            >
+              <Plus size={18} />
+              New Sale
+            </button>
+          </div>
         </div>
 
         <div className="flex flex-col gap-3 border-b border-slate-100 p-5 sm:flex-row">
@@ -570,97 +675,112 @@ export default function Sales() {
             </thead>
 
             <tbody className="divide-y divide-slate-100">
-              {filteredSales.map((sale) => (
-                <tr key={sale.id} className="hover:bg-slate-50">
-                  <td className="px-5 py-4 font-semibold text-slate-800">
-                    {sale.invoiceNumber}
-                  </td>
-
-                  <td className="px-5 py-4 text-slate-700">
-                    {getCustomerName(sale.customerId)}
-                  </td>
-
-                  <td className="px-5 py-4 text-slate-600">
-                    {sale.saleDate}
-                  </td>
-
-                  <td className="px-5 py-4 text-slate-600">
-                    {sale.items.length} products
-                  </td>
-
-                  <td className="px-5 py-4 font-semibold text-slate-800">
-                    {formatCurrency(sale.total)}
-                  </td>
-
-                  <td className="px-5 py-4">
-                    <span
-                      className={`rounded-full px-3 py-1 text-xs font-medium capitalize ${getStatusClass(
-                        sale.status,
-                      )}`}
-                    >
-                      {sale.status}
-                    </span>
-                  </td>
-
-                  <td className="px-5 py-4">
-                    <div className="flex justify-end gap-1">
-                      <button
-                        onClick={() => openDetails(sale)}
-                        title="View sale"
-                        className="rounded-lg p-2 text-slate-600 hover:bg-slate-100"
-                      >
-                        <Eye size={17} />
-                      </button>
-
-                      {sale.status === 'draft' && (
-                        <>
-                          <button
-                            onClick={() => openEditModal(sale)}
-                            title="Edit sale"
-                            className="rounded-lg p-2 text-blue-600 hover:bg-blue-50"
-                          >
-                            <Pencil size={17} />
-                          </button>
-
-                          <button
-                            onClick={() => completeSale(sale)}
-                            title="Complete sale"
-                            className="rounded-lg p-2 text-green-600 hover:bg-green-50"
-                          >
-                            <ShoppingBag size={17} />
-                          </button>
-
-                          <button
-                            onClick={() => cancelSale(sale)}
-                            title="Cancel sale"
-                            className="rounded-lg p-2 text-amber-600 hover:bg-amber-50"
-                          >
-                            <X size={17} />
-                          </button>
-
-                          <button
-                            onClick={() => deleteSale(sale)}
-                            title="Delete sale"
-                            className="rounded-lg p-2 text-red-600 hover:bg-red-50"
-                          >
-                            <Trash2 size={17} />
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  </td>
-                </tr>
-              ))}
-
-              {filteredSales.length === 0 && (
+              {loading ? (
                 <tr>
-                  <td
-                    colSpan="7"
-                    className="px-5 py-12 text-center text-slate-500"
-                  >
-                    No sales records found.
+                  <td colSpan="7" className="px-5 py-12 text-center text-slate-500">
+                    Loading sales records...
                   </td>
                 </tr>
+              ) : (
+                <>
+                  {filteredSales.map((sale) => {
+                    const total = sale.items.reduce(
+                      (sum, item) => sum + item.totalPrice,
+                      0,
+                    )
+
+                    return (
+                      <tr key={sale.id} className="hover:bg-slate-50">
+                        <td className="px-5 py-4 font-semibold text-slate-800">
+                          {sale.invoiceNumber}
+                        </td>
+
+                        <td className="px-5 py-4 text-slate-700">
+                          {getCustomerName(sale.customerId, sale.customerName)}
+                        </td>
+
+                        <td className="px-5 py-4 text-slate-600">
+                          {sale.saleDate}
+                        </td>
+
+                        <td className="px-5 py-4 text-slate-600">
+                          {sale.items.length} products
+                        </td>
+
+                        <td className="px-5 py-4 font-semibold text-slate-800">
+                          {formatCurrency(total)}
+                        </td>
+
+                        <td className="px-5 py-4">
+                          <span
+                            className={`rounded-full px-3 py-1 text-xs font-medium capitalize ${getStatusClass(sale.status)}`}
+                          >
+                            {sale.status}
+                          </span>
+                        </td>
+
+                        <td className="px-5 py-4">
+                          <div className="flex justify-end gap-1">
+                            <button
+                              onClick={() => openDetails(sale)}
+                              title="View sale"
+                              className="rounded-lg p-2 text-slate-600 hover:bg-slate-100"
+                            >
+                              <Eye size={17} />
+                            </button>
+
+                            {sale.status === 'draft' && (
+                              <>
+                                <button
+                                  onClick={() => openEditModal(sale)}
+                                  title="Edit sale"
+                                  className="rounded-lg p-2 text-blue-600 hover:bg-blue-50"
+                                >
+                                  <Pencil size={17} />
+                                </button>
+
+                                <button
+                                  onClick={() => completeSale(sale)}
+                                  title="Complete sale"
+                                  className="rounded-lg p-2 text-green-600 hover:bg-green-50"
+                                >
+                                  <ShoppingBag size={17} />
+                                </button>
+
+                                <button
+                                  onClick={() => cancelSale(sale)}
+                                  title="Cancel sale"
+                                  className="rounded-lg p-2 text-amber-600 hover:bg-amber-50"
+                                >
+                                  <X size={17} />
+                                </button>
+
+                                <button
+                                  onClick={() => deleteSale(sale)}
+                                  title="Delete sale"
+                                  className="rounded-lg p-2 text-red-600 hover:bg-red-50"
+                                >
+                                  <Trash2 size={17} />
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    )
+                  })}
+
+                  {filteredSales.length === 0 && (
+                    <tr>
+                      <td
+                        colSpan="7"
+                        className="px-5 py-12 text-center text-slate-500"
+                      >
+                        No sales records found.
+                      </td>
+                    </tr>
+                  )}
+                </>
               )}
             </tbody>
           </table>
@@ -675,7 +795,6 @@ export default function Sales() {
       {showModal && (
         <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-slate-900/50 p-4">
           <div className="my-6 w-full max-w-5xl rounded-xl bg-white shadow-xl">
-
             <div className="flex items-center justify-between border-b border-slate-100 p-5">
               <div>
                 <h2 className="text-lg font-semibold text-slate-800">
@@ -695,8 +814,6 @@ export default function Sales() {
             </div>
 
             <form onSubmit={handleSubmit} className="space-y-6 p-5">
-
-              {/* Invoice Information */}
               <div>
                 <h3 className="mb-4 font-semibold text-slate-800">
                   Invoice Information
@@ -772,7 +889,7 @@ export default function Sales() {
 
                 <div className="space-y-4">
                   {form.items.map((item, index) => {
-                    const details = getItemDetails(item, products)
+                    const details = getItemDetails(item)
 
                     return (
                       <div
@@ -797,7 +914,6 @@ export default function Sales() {
                         </div>
 
                         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-
                           <div>
                             <label className="mb-1.5 block text-xs font-medium text-slate-600">
                               Product *
@@ -805,11 +921,7 @@ export default function Sales() {
                             <select
                               value={item.productId}
                               onChange={(event) =>
-                                handleItemChange(
-                                  index,
-                                  'productId',
-                                  event.target.value,
-                                )
+                                handleItemChange(index, 'productId', event.target.value)
                               }
                               className={inputClass}
                               required
@@ -830,17 +942,23 @@ export default function Sales() {
                             <select
                               value={item.saleUnit}
                               onChange={(event) =>
-                                handleItemChange(
-                                  index,
-                                  'saleUnit',
-                                  event.target.value,
-                                )
+                                handleItemChange(index, 'saleUnit', event.target.value)
                               }
                               className={inputClass}
                               required
                             >
-                              <option value="carton">Carton</option>
-                              <option value="bottle">Bottle</option>
+                              {item.productId &&
+                                products.find((product) => product.id === Number(item.productId))
+                                  ?.baseUnit === 'bottle' && (
+                                  <option value="carton">Carton</option>
+                                )}
+                              <option value={
+                                products.find((product) => product.id === Number(item.productId))
+                                  ?.baseUnit || 'bottle'
+                              }>
+                                {products.find((product) => product.id === Number(item.productId))
+                                  ?.baseUnit || 'Bottle'}
+                              </option>
                             </select>
                           </div>
 
@@ -854,11 +972,7 @@ export default function Sales() {
                               step="0.01"
                               value={item.quantity}
                               onChange={(event) =>
-                                handleItemChange(
-                                  index,
-                                  'quantity',
-                                  event.target.value,
-                                )
+                                handleItemChange(index, 'quantity', event.target.value)
                               }
                               className={inputClass}
                               placeholder="Enter quantity"
@@ -876,11 +990,7 @@ export default function Sales() {
                               step="0.01"
                               value={item.unitPrice}
                               onChange={(event) =>
-                                handleItemChange(
-                                  index,
-                                  'unitPrice',
-                                  event.target.value,
-                                )
+                                handleItemChange(index, 'unitPrice', event.target.value)
                               }
                               className={inputClass}
                               placeholder="Enter selling price"
@@ -912,6 +1022,11 @@ export default function Sales() {
                                 ? ` ${details.product.baseUnit}(s)`
                                 : ''}
                             </p>
+                            {details.product && (
+                              <p className="mt-1 text-xs text-slate-500">
+                                Available: {details.product.availableStock} {details.product.baseUnit}
+                              </p>
+                            )}
                           </div>
 
                           <div>
@@ -967,12 +1082,16 @@ export default function Sales() {
 
                 <button
                   type="submit"
-                  className="rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-blue-700"
+                  disabled={saving}
+                  className="rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
                 >
-                  {editingSale ? 'Update Sale' : 'Save as Draft'}
+                  {saving
+                    ? 'Saving...'
+                    : editingSale
+                      ? 'Update Sale'
+                      : 'Save as Draft'}
                 </button>
               </div>
-
             </form>
           </div>
         </div>
@@ -982,7 +1101,6 @@ export default function Sales() {
       {showDetails && selectedSale && (
         <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-900/50 p-4">
           <div className="my-6 w-full max-w-3xl rounded-xl bg-white shadow-xl">
-
             <div className="flex items-center justify-between border-b border-slate-100 p-5">
               <div>
                 <h2 className="text-lg font-semibold text-slate-800">
@@ -1006,7 +1124,7 @@ export default function Sales() {
                 <div>
                   <p className="text-xs text-slate-500">Customer</p>
                   <p className="mt-1 font-medium text-slate-800">
-                    {getCustomerName(selectedSale.customerId)}
+                    {getCustomerName(selectedSale.customerId, selectedSale.customerName)}
                   </p>
                 </div>
 
@@ -1020,9 +1138,7 @@ export default function Sales() {
                 <div>
                   <p className="text-xs text-slate-500">Status</p>
                   <span
-                    className={`mt-1 inline-block rounded-full px-3 py-1 text-xs font-medium capitalize ${getStatusClass(
-                      selectedSale.status,
-                    )}`}
+                    className={`mt-1 inline-block rounded-full px-3 py-1 text-xs font-medium capitalize ${getStatusClass(selectedSale.status)}`}
                   >
                     {selectedSale.status}
                   </span>
@@ -1042,12 +1158,14 @@ export default function Sales() {
 
                   <tbody className="divide-y divide-slate-100">
                     {selectedSale.items.map((item, index) => {
-                      const details = getItemDetails(item, products)
+                      const product = products.find(
+                        (product) => product.id === item.productId,
+                      )
 
                       return (
-                        <tr key={index}>
+                        <tr key={item.id || index}>
                           <td className="px-4 py-3 font-medium text-slate-800">
-                            {details.product?.name || 'Unknown product'}
+                            {getProductName(item)}
                           </td>
 
                           <td className="px-4 py-3 text-slate-600">
@@ -1055,12 +1173,18 @@ export default function Sales() {
                           </td>
 
                           <td className="px-4 py-3 text-slate-600">
-                            {details.baseQuantity}{' '}
-                            {details.product?.baseUnit}
+                            {item.baseQuantity || (
+                              Number(item.quantity) * (
+                                item.saleUnit === 'carton'
+                                  ? product?.unitsPerCarton || 12
+                                  : 1
+                              )
+                            )}{' '}
+                            {product?.baseUnit}
                           </td>
 
                           <td className="px-4 py-3 font-medium text-slate-800">
-                            {formatCurrency(details.total)}
+                            {formatCurrency(item.totalPrice)}
                           </td>
                         </tr>
                       )
@@ -1082,7 +1206,12 @@ export default function Sales() {
                 <div>
                   <p className="text-sm text-slate-500">Grand Total</p>
                   <h2 className="mt-1 text-2xl font-bold text-blue-700">
-                    {formatCurrency(selectedSale.total)}
+                    {formatCurrency(
+                      selectedSale.items.reduce(
+                        (sum, item) => sum + item.totalPrice,
+                        0,
+                      ),
+                    )}
                   </h2>
                 </div>
               </div>

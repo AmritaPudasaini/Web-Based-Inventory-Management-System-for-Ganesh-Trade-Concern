@@ -1,30 +1,37 @@
 
-from rest_framework import viewsets
-from rest_framework.permissions import AllowAny
-from rest_framework.exceptions import ValidationError
-from .models import Purchase, Sale
-from .serializers import PurchaseSerializer, SaleSerializer
-from .services import get_stock_balance
-from .models import StockMovement
 from django.db.models import ProtectedError
-from rest_framework.response import Response
-from django.db.models import Sum, F, DecimalField, ExpressionWrapper
+
+from rest_framework import viewsets
 from rest_framework.decorators import action
+from rest_framework.exceptions import ValidationError
+from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
-from .models import StockMovement
+
 from .models import (
     Category,
-    Supplier,
     Customer,
     Product,
+    Purchase,
+    Sale,
+    StockMovement,
+    Supplier,
 )
 
 from .serializers import (
     CategorySerializer,
-    SupplierSerializer,
     CustomerSerializer,
     ProductSerializer,
+    PurchaseSerializer,
+    SaleSerializer,
+    SupplierSerializer,
 )
+
+from .services import (
+    get_stock_balance,
+    complete_purchase,
+    complete_sale,
+)
+
 class DashboardViewSet(viewsets.ViewSet):
     permission_classes = [AllowAny]
 
@@ -49,21 +56,34 @@ class DashboardViewSet(viewsets.ViewSet):
 
         return Response({
             "total_products": products.count(),
-            "total_categories": Category.objects.filter(is_active=True).count(),
-            "total_suppliers": Supplier.objects.filter(is_active=True).count(),
-            "total_customers": Customer.objects.filter(is_active=True).count(),
-            "total_purchases": Purchase.objects.filter(status="completed").count(),
-            "total_sales": Sale.objects.filter(status="completed").count(),
+            "total_categories": Category.objects.filter(
+                is_active=True
+            ).count(),
+            "total_suppliers": Supplier.objects.filter(
+                is_active=True
+            ).count(),
+            "total_customers": Customer.objects.filter(
+                is_active=True
+            ).count(),
+            "total_purchases": Purchase.objects.filter(
+                status="completed"
+            ).count(),
+            "total_sales": Sale.objects.filter(
+                status="completed"
+            ).count(),
             "total_stock": total_stock,
             "total_stock_value": total_stock_value,
             "low_stock_count": low_stock_count,
         })
 
+
 class StockViewSet(viewsets.ViewSet):
     permission_classes = [AllowAny]
 
     def list(self, request):
-        products = Product.objects.select_related("category").all()
+        products = Product.objects.select_related(
+            "category"
+        ).all()
 
         data = []
 
@@ -87,26 +107,132 @@ class StockViewSet(viewsets.ViewSet):
 
         return Response(data)
 
-class PurchaseViewSet(viewsets.ReadOnlyModelViewSet):
-    queryset = Purchase.objects.select_related("supplier").prefetch_related(
+
+class PurchaseViewSet(viewsets.ModelViewSet):
+    queryset = Purchase.objects.select_related(
+        "supplier"
+    ).prefetch_related(
         "items__product"
     ).all()
+
     serializer_class = PurchaseSerializer
     permission_classes = [AllowAny]
 
+    def perform_update(self, serializer):
+        if serializer.instance.status != "draft":
+            raise ValidationError(
+                "Only draft purchases can be edited."
+            )
 
-class SaleViewSet(viewsets.ReadOnlyModelViewSet):
-    queryset = Sale.objects.select_related("customer").prefetch_related(
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        if instance.status != "draft":
+            raise ValidationError(
+                "Only draft purchases can be deleted."
+            )
+
+        instance.delete()
+
+    @action(detail=True, methods=["post"])
+    def complete(self, request, pk=None):
+        purchase = self.get_object()
+
+        try:
+            purchase = complete_purchase(purchase.id)
+
+        except ValueError as error:
+            raise ValidationError({
+                "detail": str(error)
+            })
+
+        return Response(
+            self.get_serializer(purchase).data
+        )
+
+    @action(detail=True, methods=["post"])
+    def cancel(self, request, pk=None):
+        purchase = self.get_object()
+
+        if purchase.status != "draft":
+            raise ValidationError(
+                "Only draft purchases can be cancelled."
+            )
+
+        purchase.status = "cancelled"
+        purchase.save(update_fields=["status"])
+
+        return Response(
+            self.get_serializer(purchase).data
+        )
+
+
+
+class SaleViewSet(viewsets.ModelViewSet):
+    queryset = Sale.objects.select_related(
+        "customer"
+    ).prefetch_related(
         "items__product"
     ).all()
+
     serializer_class = SaleSerializer
     permission_classes = [AllowAny]
+
+    def perform_update(self, serializer):
+        if serializer.instance.status != "draft":
+            raise ValidationError(
+                "Only draft sales can be edited."
+            )
+
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        if instance.status != "draft":
+            raise ValidationError(
+                "Only draft sales can be deleted."
+            )
+
+        instance.delete()
+
+    @action(detail=True, methods=["post"])
+    def complete(self, request, pk=None):
+        sale = self.get_object()
+
+        try:
+            sale = complete_sale(sale.id)
+
+        except ValueError as error:
+            raise ValidationError({
+                "detail": str(error)
+            })
+
+        return Response(
+            self.get_serializer(sale).data
+        )
+
+    @action(detail=True, methods=["post"])
+    def cancel(self, request, pk=None):
+        sale = self.get_object()
+
+        if sale.status != "draft":
+            raise ValidationError(
+                "Only draft sales can be cancelled."
+            )
+
+        sale.status = "cancelled"
+        sale.save(update_fields=["status"])
+
+        return Response(
+            self.get_serializer(sale).data
+        )
+
 
 class SafeDeleteViewSet(viewsets.ModelViewSet):
 
     def perform_destroy(self, instance):
         try:
             instance.delete()
+
         except ProtectedError:
             raise ValidationError({
                 "detail": (
@@ -135,6 +261,9 @@ class CustomerViewSet(SafeDeleteViewSet):
 
 
 class ProductViewSet(SafeDeleteViewSet):
-    queryset = Product.objects.select_related("category").all()
+    queryset = Product.objects.select_related(
+        "category"
+    ).all()
+
     serializer_class = ProductSerializer
     permission_classes = [AllowAny]

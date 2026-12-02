@@ -1,5 +1,5 @@
-
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import api from '../services/api'
 import {
   Plus,
   Search,
@@ -11,39 +11,6 @@ import {
   Mail,
 } from 'lucide-react'
 
-const initialSuppliers = [
-  {
-    id: 1,
-    companyName: 'ABC Beverage Suppliers',
-    contactPerson: 'Ram Sharma',
-    phone: '9800000001',
-    email: 'abc@example.com',
-    address: 'Kathmandu, Nepal',
-    panNumber: '123456789',
-    status: 'Active',
-  },
-  {
-    id: 2,
-    companyName: 'XYZ Distributors',
-    contactPerson: 'Hari Thapa',
-    phone: '9800000002',
-    email: 'xyz@example.com',
-    address: 'Pokhara, Nepal',
-    panNumber: '987654321',
-    status: 'Active',
-  },
-  {
-    id: 3,
-    companyName: 'National Beverage Traders',
-    contactPerson: 'Sita Gurung',
-    phone: '9800000003',
-    email: 'national@example.com',
-    address: 'Chitwan, Nepal',
-    panNumber: '456789123',
-    status: 'Active',
-  },
-]
-
 const emptyForm = {
   companyName: '',
   contactPerson: '',
@@ -54,16 +21,57 @@ const emptyForm = {
 }
 
 export default function Suppliers() {
-  const [suppliers, setSuppliers] = useState(initialSuppliers)
+  const [suppliers, setSuppliers] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [saving, setSaving] = useState(false)
   const [search, setSearch] = useState('')
   const [isModalOpen, setIsModalOpen] = useState(false)
   const [formData, setFormData] = useState(emptyForm)
   const [editingId, setEditingId] = useState(null)
 
+  async function fetchSuppliers() {
+    try {
+      setLoading(true)
+      setError('')
+
+      const response = await api.get('suppliers/')
+      const data = Array.isArray(response.data)
+        ? response.data
+        : response.data.results || []
+
+      setSuppliers(
+        data.map((supplier) => ({
+          id: supplier.id,
+          companyName: supplier.company_name,
+          contactPerson: supplier.contact_person || '',
+          phone: supplier.phone || '',
+          email: supplier.email || '',
+          address: supplier.address || '',
+          panNumber: supplier.pan_number || '',
+          status: supplier.is_active ? 'Active' : 'Inactive',
+        })),
+      )
+    } catch (err) {
+      console.error('Failed to load suppliers:', err)
+      setError(
+        err.response?.data?.detail ||
+        'Unable to load suppliers. Please check the backend connection.',
+      )
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    fetchSuppliers()
+  }, [])
+
   const filteredSuppliers = suppliers.filter((supplier) =>
     `${supplier.companyName} ${supplier.contactPerson} ${supplier.phone} ${supplier.panNumber}`
       .toLowerCase()
       .includes(search.toLowerCase()),
+      
   )
 
   function handleChange(e) {
@@ -95,41 +103,66 @@ export default function Suppliers() {
     setIsModalOpen(true)
   }
 
-  function handleSubmit(e) {
+  async function handleSubmit(e) {
     e.preventDefault()
 
     const supplierData = {
-      ...formData,
-      companyName: formData.companyName.trim(),
+      company_name: formData.companyName.trim(),
+      contact_person: formData.contactPerson.trim(),
+      phone: formData.phone.trim(),
+      email: formData.email.trim(),
+      address: formData.address.trim(),
+      pan_number: formData.panNumber.trim(),
+      is_active: editingId !== null
+        ? suppliers.find((supplier) => supplier.id === editingId)?.status === 'Active'
+        : true,
     }
 
-    if (editingId !== null) {
-      setSuppliers((prev) =>
-        prev.map((supplier) =>
-          supplier.id === editingId
-            ? { ...supplier, ...supplierData }
-            : supplier,
-        ),
-      )
-    } else {
-      setSuppliers((prev) => [
-        ...prev,
-        {
-          id: Date.now(),
-          ...supplierData,
-          status: 'Active',
-        },
-      ])
-    }
+    try {
+      setSaving(true)
+      setError('')
 
-    setIsModalOpen(false)
-    setFormData(emptyForm)
-    setEditingId(null)
+      if (editingId !== null) {
+        await api.patch(`suppliers/${editingId}/`, supplierData)
+      } else {
+        await api.post('suppliers/', supplierData)
+      }
+
+      await fetchSuppliers()
+      setIsModalOpen(false)
+      setFormData(emptyForm)
+      setEditingId(null)
+    } catch (err) {
+      console.error('Failed to save supplier:', err)
+      const responseData = err.response?.data
+      const message = responseData
+        ? Object.entries(responseData)
+            .map(([field, messages]) =>
+              `${field}: ${Array.isArray(messages) ? messages.join(', ') : messages}`,
+            )
+            .join(' | ')
+        : 'Unable to save supplier. Please check the backend connection.'
+      setError(message)
+    } finally {
+      setSaving(false)
+    }
   }
 
-  function handleDelete(id) {
-    if (window.confirm('Are you sure you want to delete this supplier?')) {
-      setSuppliers((prev) => prev.filter((supplier) => supplier.id !== id))
+  async function handleDelete(id) {
+    if (!window.confirm('Are you sure you want to delete this supplier?')) {
+      return
+    }
+
+    try {
+      setError('')
+      await api.delete(`suppliers/${id}/`)
+      await fetchSuppliers()
+    } catch (err) {
+      console.error('Failed to delete supplier:', err)
+      setError(
+        err.response?.data?.detail ||
+        'Unable to delete supplier. It may be linked to existing purchases.',
+      )
     }
   }
 
@@ -155,6 +188,12 @@ export default function Suppliers() {
           Add Supplier
         </button>
       </div>
+
+      {error && (
+        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+          {error}
+        </div>
+      )}
 
       {/* Summary cards */}
       <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
@@ -259,7 +298,13 @@ export default function Suppliers() {
                   </td>
 
                   <td className="px-5 py-4">
-                    <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700">
+                    <span
+                      className={`rounded-full px-2.5 py-1 text-xs font-medium ${
+                        supplier.status === 'Active'
+                          ? 'bg-emerald-50 text-emerald-700'
+                          : 'bg-slate-100 text-slate-600'
+                      }`}
+                    >
                       {supplier.status}
                     </span>
                   </td>
@@ -286,10 +331,18 @@ export default function Suppliers() {
                 </tr>
               ))}
 
-              {filteredSuppliers.length === 0 && (
+              {loading && (
                 <tr>
                   <td colSpan={7} className="px-5 py-12 text-center text-slate-500">
-                    No suppliers found.
+                    Loading suppliers...
+                  </td>
+                </tr>
+              )}
+
+              {!loading && filteredSuppliers.length === 0 && (
+                <tr>
+                  <td colSpan={7} className="px-5 py-12 text-center text-slate-500">
+                    No suppliers found. Add your first supplier to get started.
                   </td>
                 </tr>
               )}
@@ -421,9 +474,14 @@ export default function Suppliers() {
 
                 <button
                   type="submit"
-                  className="rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-blue-700"
+                  disabled={saving}
+                  className="rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
                 >
-                  {editingId !== null ? 'Update Supplier' : 'Save Supplier'}
+                  {saving
+                    ? 'Saving...'
+                    : editingId !== null
+                      ? 'Update Supplier'
+                      : 'Save Supplier'}
                 </button>
               </div>
             </form>

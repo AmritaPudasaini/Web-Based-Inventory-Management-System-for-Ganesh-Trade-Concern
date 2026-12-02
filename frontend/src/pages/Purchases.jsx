@@ -1,5 +1,4 @@
-
-import { useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   Plus,
   Search,
@@ -9,51 +8,13 @@ import {
   ShoppingCart,
   X,
   Package,
-  CalendarDays,
   FileText,
   Trash,
+  RefreshCw,
 } from 'lucide-react'
+import api from '../services/api'
 
-const initialSuppliers = [
-  { id: 1, companyName: 'ABC Beverage Suppliers' },
-  { id: 2, companyName: 'XYZ Distributors' },
-  { id: 3, companyName: 'National Beverage Traders' },
-]
-
-const initialProducts = [
-  {
-    id: 1,
-    name: 'Khukuri Rum',
-    sku: 'RUM-001',
-    baseUnit: 'bottle',
-    unitsPerCarton: 12,
-    purchasePrice: 1200,
-  },
-  {
-    id: 2,
-    name: '8848 Vodka',
-    sku: 'VOD-001',
-    baseUnit: 'bottle',
-    unitsPerCarton: 12,
-    purchasePrice: 1500,
-  },
-  {
-    id: 3,
-    name: 'Signature Whisky',
-    sku: 'WHI-001',
-    baseUnit: 'bottle',
-    unitsPerCarton: 12,
-    purchasePrice: 1800,
-  },
-  {
-    id: 4,
-    name: 'Tuborg Beer',
-    sku: 'BEER-001',
-    baseUnit: 'bottle',
-    unitsPerCarton: 12,
-    purchasePrice: 250,
-  },
-]
+const today = () => new Date().toISOString().split('T')[0]
 
 const emptyItem = {
   productId: '',
@@ -65,7 +26,7 @@ const emptyItem = {
 const emptyForm = {
   invoiceNumber: '',
   supplierId: '',
-  purchaseDate: new Date().toISOString().split('T')[0],
+  purchaseDate: today(),
   notes: '',
   items: [{ ...emptyItem }],
 }
@@ -76,204 +37,230 @@ const formatCurrency = (amount) =>
     maximumFractionDigits: 2,
   })}`
 
-const getItemDetails = (item, products) => {
-  const product = products.find(
-    (product) => product.id === Number(item.productId),
-  )
+const getRows = (response) => {
+  const data = response?.data
+  if (Array.isArray(data)) return data
+  if (Array.isArray(data?.results)) return data.results
+  return []
+}
 
-  if (!product || !item.quantity || Number(item.quantity) <= 0) {
-    return {
-      product: product || null,
-      baseQuantity: 0,
-      total: 0,
-      conversionFactor: 0,
-    }
-  }
+const getErrorMessage = (error) => {
+  const data = error?.response?.data
+  if (!data) return error?.message || 'Something went wrong.'
+  if (typeof data === 'string') return data
+  if (data.detail) return data.detail
+  return Object.entries(data)
+    .map(([field, messages]) => {
+      const value = Array.isArray(messages) ? messages.join(' ') : String(messages)
+      return `${field.replaceAll('_', ' ')}: ${value}`
+    })
+    .join('\n')
+}
 
-  const conversionFactor =
-    item.purchaseUnit === 'carton' &&
-    product.baseUnit === 'bottle'
-      ? Number(product.unitsPerCarton)
-      : 1
+const normalizeProduct = (product) => ({
+  id: Number(product.id),
+  name: product.name,
+  sku: product.sku,
+  baseUnit: product.base_unit,
+  unitsPerCarton: Number(product.units_per_carton || 1),
+  purchasePrice: Number(product.purchase_price || 0),
+})
 
-  const baseQuantity =
-    Number(item.quantity) * conversionFactor
+const normalizeSupplier = (supplier) => ({
+  id: Number(supplier.id),
+  companyName: supplier.company_name,
+})
 
-  const total = baseQuantity * Number(item.unitPrice || 0)
+const normalizePurchase = (purchase) => {
+  const items = (purchase.items || []).map((item) => ({
+    id: item.id,
+    productId: Number(item.product),
+    productName: item.product_name,
+    quantity: Number(item.quantity || 0),
+    purchaseUnit: item.purchase_unit,
+    unitPrice: Number(item.unit_price || 0),
+    conversionFactor: Number(item.conversion_factor || 1),
+    baseQuantity: Number(item.base_quantity || 0),
+    total: Number(item.total_price ?? Number(item.quantity || 0) * Number(item.unit_price || 0)),
+  }))
 
   return {
-    product,
-    baseQuantity,
-    total,
-    conversionFactor,
+    id: Number(purchase.id),
+    invoiceNumber: purchase.invoice_number,
+    supplierId: Number(purchase.supplier),
+    supplierName: purchase.supplier_name,
+    purchaseDate: purchase.purchase_date,
+    status: purchase.status,
+    notes: purchase.notes || '',
+    items,
+    total: items.reduce((sum, item) => sum + item.total, 0),
   }
 }
 
+const getItemDetails = (item, products) => {
+  const product = products.find((entry) => entry.id === Number(item.productId))
+  if (!product || !item.quantity || Number(item.quantity) <= 0) {
+    return { product: product || null, baseQuantity: 0, total: 0, conversionFactor: 0 }
+  }
+
+  const conversionFactor =
+    item.purchaseUnit === 'carton' && product.baseUnit === 'bottle'
+      ? Number(product.unitsPerCarton)
+      : 1
+
+  const quantity = Number(item.quantity)
+  const baseQuantity = quantity * conversionFactor
+  // The purchase price is per selected purchase unit, not per base unit.
+  const total = quantity * Number(item.unitPrice || 0)
+
+  return { product, baseQuantity, total, conversionFactor }
+}
+
+const getPurchaseUnitOptions = (product) => {
+  if (!product) return []
+  return product.baseUnit === 'bottle'
+    ? ['carton', 'bottle']
+    : [product.baseUnit]
+}
+
 export default function Purchases() {
-  const [purchases, setPurchases] = useState([
-    {
-      id: 1,
-      invoiceNumber: 'PUR-001',
-      supplierId: 1,
-      purchaseDate: '2026-11-20',
-      status: 'completed',
-      total: 144000,
-      items: [
-        {
-          productId: 1,
-          quantity: 10,
-          purchaseUnit: 'carton',
-          unitPrice: 1200,
-        },
-      ],
-      notes: 'Initial stock purchase',
-    },
-    {
-      id: 2,
-      invoiceNumber: 'PUR-002',
-      supplierId: 2,
-      purchaseDate: '2026-11-22',
-      status: 'draft',
-      total: 18000,
-      items: [
-        {
-          productId: 2,
-          quantity: 12,
-          purchaseUnit: 'bottle',
-          unitPrice: 1500,
-        },
-      ],
-      notes: '',
-    },
-  ])
-
-  const [suppliers] = useState(initialSuppliers)
-  const [products] = useState(initialProducts)
-
+  const [purchases, setPurchases] = useState([])
+  const [suppliers, setSuppliers] = useState([])
+  const [products, setProducts] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [pageError, setPageError] = useState('')
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState('all')
-
   const [showModal, setShowModal] = useState(false)
   const [showDetails, setShowDetails] = useState(false)
-
   const [editingPurchase, setEditingPurchase] = useState(null)
   const [selectedPurchase, setSelectedPurchase] = useState(null)
-
   const [form, setForm] = useState(emptyForm)
 
+  const loadData = useCallback(async () => {
+    setLoading(true)
+    setPageError('')
+    try {
+      const [purchaseResponse, supplierResponse, productResponse] = await Promise.all([
+        api.get('purchases/'),
+        api.get('suppliers/'),
+        api.get('products/'),
+      ])
+
+      setPurchases(getRows(purchaseResponse).map(normalizePurchase))
+      setSuppliers(getRows(supplierResponse).map(normalizeSupplier))
+      setProducts(getRows(productResponse).map(normalizeProduct))
+    } catch (error) {
+      setPageError(getErrorMessage(error))
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    loadData()
+  }, [loadData])
+
   const filteredPurchases = useMemo(() => {
+    const query = search.trim().toLowerCase()
     return purchases.filter((purchase) => {
-      const supplier = suppliers.find(
-        (item) => item.id === purchase.supplierId,
-      )
-
+      const supplierName =
+        suppliers.find((supplier) => supplier.id === purchase.supplierId)?.companyName ||
+        purchase.supplierName ||
+        ''
       const matchesSearch =
-        purchase.invoiceNumber
-          .toLowerCase()
-          .includes(search.toLowerCase()) ||
-        (supplier?.companyName || '')
-          .toLowerCase()
-          .includes(search.toLowerCase())
-
-      const matchesStatus =
-        statusFilter === 'all' ||
-        purchase.status === statusFilter
-
+        purchase.invoiceNumber.toLowerCase().includes(query) ||
+        supplierName.toLowerCase().includes(query)
+      const matchesStatus = statusFilter === 'all' || purchase.status === statusFilter
       return matchesSearch && matchesStatus
     })
   }, [purchases, suppliers, search, statusFilter])
 
-  const completedPurchases = purchases.filter(
-    (purchase) => purchase.status === 'completed',
-  )
+  const totalPurchaseValue = purchases
+    .filter((purchase) => purchase.status === 'completed')
+    .reduce((sum, purchase) => sum + purchase.total, 0)
 
-  const totalPurchaseValue = completedPurchases.reduce(
-    (sum, purchase) => sum + purchase.total,
-    0,
-  )
-
-  const draftCount = purchases.filter(
-    (purchase) => purchase.status === 'draft',
-  ).length
+  const draftCount = purchases.filter((purchase) => purchase.status === 'draft').length
 
   const calculateTotal = (items) =>
-    items.reduce(
-      (sum, item) =>
-        sum + getItemDetails(item, products).total,
-      0,
-    )
+    items.reduce((sum, item) => sum + getItemDetails(item, products).total, 0)
+
+  const getSupplierName = (supplierId, fallback = '') =>
+    suppliers.find((supplier) => supplier.id === Number(supplierId))?.companyName ||
+    fallback ||
+    'Unknown supplier'
 
   const openAddModal = () => {
     setEditingPurchase(null)
-
     setForm({
       ...emptyForm,
-      invoiceNumber: `PUR-${String(
-        Date.now(),
-      ).slice(-6)}`,
-      purchaseDate: new Date().toISOString().split('T')[0],
+      invoiceNumber: `PUR-${Date.now().toString().slice(-6)}`,
+      purchaseDate: today(),
       items: [{ ...emptyItem }],
     })
-
     setShowModal(true)
   }
 
   const openEditModal = (purchase) => {
     if (purchase.status !== 'draft') {
-      alert('Only draft purchases can be edited.')
+      window.alert('Only draft purchases can be edited.')
       return
     }
 
     setEditingPurchase(purchase)
-
     setForm({
       invoiceNumber: purchase.invoiceNumber,
       supplierId: String(purchase.supplierId),
       purchaseDate: purchase.purchaseDate,
       notes: purchase.notes || '',
       items: purchase.items.map((item) => ({
-        ...item,
         productId: String(item.productId),
         quantity: String(item.quantity),
+        purchaseUnit: item.purchaseUnit,
         unitPrice: String(item.unitPrice),
       })),
     })
-
     setShowModal(true)
+  }
+
+  const closeFormModal = () => {
+    if (saving) return
+    setShowModal(false)
+    setEditingPurchase(null)
   }
 
   const handleFormChange = (event) => {
     const { name, value } = event.target
-
-    setForm((previous) => ({
-      ...previous,
-      [name]: value,
-    }))
+    setForm((previous) => ({ ...previous, [name]: value }))
   }
 
   const handleItemChange = (index, field, value) => {
     setForm((previous) => {
-      const updatedItems = [...previous.items]
-
-      updatedItems[index] = {
-        ...updatedItems[index],
-        [field]: value,
-      }
+      const updatedItems = previous.items.map((item, itemIndex) =>
+        itemIndex === index ? { ...item, [field]: value } : item,
+      )
 
       if (field === 'productId') {
+        const product = products.find((entry) => entry.id === Number(value))
+        updatedItems[index] = {
+          ...updatedItems[index],
+          purchaseUnit: product?.baseUnit === 'bottle' ? 'carton' : product?.baseUnit || '',
+          unitPrice: product ? String(product.purchasePrice) : '',
+        }
+      }
+
+      if (field === 'purchaseUnit') {
         const product = products.find(
-          (item) => item.id === Number(value),
+          (entry) => entry.id === Number(updatedItems[index].productId),
         )
-
-        updatedItems[index].unitPrice = product
-          ? String(product.purchasePrice)
-          : ''
+        if (product && value !== 'carton' && value === product.baseUnit) {
+          // Keep the product's configured base-unit purchase price as the default.
+          updatedItems[index].unitPrice = String(product.purchasePrice)
+        }
       }
 
-      return {
-        ...previous,
-        items: updatedItems,
-      }
+      return { ...previous, items: updatedItems }
     })
   }
 
@@ -287,150 +274,135 @@ export default function Purchases() {
   const removeItem = (index) => {
     setForm((previous) => ({
       ...previous,
-      items: previous.items.filter(
-        (_, itemIndex) => itemIndex !== index,
-      ),
+      items: previous.items.filter((_, itemIndex) => itemIndex !== index),
     }))
   }
 
-  const handleSubmit = (event) => {
+  const handleSubmit = async (event) => {
     event.preventDefault()
+    if (saving) return
 
-    if (!form.supplierId) {
-      alert('Please select a supplier.')
+    if (!form.invoiceNumber.trim()) {
+      window.alert('Please enter an invoice number.')
       return
     }
-
-    if (form.items.length === 0) {
-      alert('Please add at least one purchase item.')
+    if (!form.supplierId) {
+      window.alert('Please select a supplier.')
+      return
+    }
+    if (!form.items.length) {
+      window.alert('Please add at least one purchase item.')
       return
     }
 
     const invalidItem = form.items.some((item) => {
-      const product = products.find(
-        (product) => product.id === Number(item.productId),
-      )
-
+      const product = products.find((entry) => entry.id === Number(item.productId))
+      const validUnits = getPurchaseUnitOptions(product)
       return (
         !product ||
         !item.quantity ||
         Number(item.quantity) <= 0 ||
         item.unitPrice === '' ||
+        !Number.isFinite(Number(item.unitPrice)) ||
         Number(item.unitPrice) < 0 ||
-        (item.purchaseUnit === 'carton' &&
-          product.baseUnit !== 'bottle')
+        !validUnits.includes(item.purchaseUnit)
       )
     })
 
     if (invalidItem) {
-      alert('Please check all product, quantity, unit and price fields.')
+      window.alert('Please check all product, quantity, purchase unit and price fields.')
       return
     }
 
     const duplicateInvoice = purchases.some(
       (purchase) =>
-        purchase.invoiceNumber.toLowerCase() ===
-          form.invoiceNumber.trim().toLowerCase() &&
+        purchase.invoiceNumber.toLowerCase() === form.invoiceNumber.trim().toLowerCase() &&
         purchase.id !== editingPurchase?.id,
     )
-
     if (duplicateInvoice) {
-      alert('This invoice number already exists.')
+      window.alert('This invoice number already exists.')
       return
     }
 
-    const purchaseData = {
-      invoiceNumber: form.invoiceNumber.trim(),
-      supplierId: Number(form.supplierId),
-      purchaseDate: form.purchaseDate,
+    const payload = {
+      invoice_number: form.invoiceNumber.trim(),
+      supplier: Number(form.supplierId),
+      purchase_date: form.purchaseDate,
       notes: form.notes.trim(),
-      status: 'draft',
       items: form.items.map((item) => ({
-        productId: Number(item.productId),
+        product: Number(item.productId),
         quantity: Number(item.quantity),
-        purchaseUnit: item.purchaseUnit,
-        unitPrice: Number(item.unitPrice),
+        purchase_unit: item.purchaseUnit,
+        unit_price: Number(item.unitPrice),
       })),
-      total: calculateTotal(form.items),
     }
 
-    if (editingPurchase) {
-      setPurchases((previous) =>
-        previous.map((purchase) =>
-          purchase.id === editingPurchase.id
-            ? { ...purchaseData, id: purchase.id }
-            : purchase,
-        ),
-      )
-    } else {
-      setPurchases((previous) => [
-        ...previous,
-        {
-          ...purchaseData,
-          id: Date.now(),
-        },
-      ])
+    setSaving(true)
+    setPageError('')
+    try {
+      if (editingPurchase) {
+        await api.patch(`purchases/${editingPurchase.id}/`, payload)
+      } else {
+        await api.post('purchases/', payload)
+      }
+      setShowModal(false)
+      setEditingPurchase(null)
+      setForm(emptyForm)
+      await loadData()
+    } catch (error) {
+      window.alert(getErrorMessage(error))
+    } finally {
+      setSaving(false)
     }
-
-    setShowModal(false)
-    setEditingPurchase(null)
-    setForm(emptyForm)
   }
 
-  const completePurchase = (purchase) => {
+  const completePurchase = async (purchase) => {
     if (purchase.status !== 'draft') return
-
     const confirmed = window.confirm(
-      `Complete purchase ${purchase.invoiceNumber}? This will mark the purchase as completed.`,
+      `Complete purchase ${purchase.invoiceNumber}? This will add its items to stock.`,
     )
-
     if (!confirmed) return
 
-    setPurchases((previous) =>
-      previous.map((item) =>
-        item.id === purchase.id
-          ? { ...item, status: 'completed' }
-          : item,
-      ),
-    )
+    try {
+      await api.post(`purchases/${purchase.id}/complete/`)
+      await loadData()
+    } catch (error) {
+      window.alert(getErrorMessage(error))
+    }
   }
 
-  const cancelPurchase = (purchase) => {
+  const cancelPurchase = async (purchase) => {
     if (purchase.status !== 'draft') {
-      alert('Only draft purchases can be cancelled.')
+      window.alert('Only draft purchases can be cancelled.')
       return
     }
+    if (!window.confirm(`Cancel purchase ${purchase.invoiceNumber}?`)) return
 
-    const confirmed = window.confirm(
-      `Cancel purchase ${purchase.invoiceNumber}?`,
-    )
-
-    if (!confirmed) return
-
-    setPurchases((previous) =>
-      previous.map((item) =>
-        item.id === purchase.id
-          ? { ...item, status: 'cancelled' }
-          : item,
-      ),
-    )
+    try {
+      await api.post(`purchases/${purchase.id}/cancel/`)
+      await loadData()
+    } catch (error) {
+      window.alert(getErrorMessage(error))
+    }
   }
 
-  const deletePurchase = (purchase) => {
+  const deletePurchase = async (purchase) => {
     if (purchase.status !== 'draft') {
-      alert('Only draft purchases can be deleted.')
+      window.alert('Only draft purchases can be deleted.')
       return
     }
+    if (!window.confirm(`Delete purchase ${purchase.invoiceNumber}?`)) return
 
-    const confirmed = window.confirm(
-      `Delete purchase ${purchase.invoiceNumber}?`,
-    )
-
-    if (!confirmed) return
-
-    setPurchases((previous) =>
-      previous.filter((item) => item.id !== purchase.id),
-    )
+    try {
+      await api.delete(`purchases/${purchase.id}/`)
+      setPurchases((previous) => previous.filter((item) => item.id !== purchase.id))
+      if (selectedPurchase?.id === purchase.id) {
+        setSelectedPurchase(null)
+        setShowDetails(false)
+      }
+    } catch (error) {
+      window.alert(getErrorMessage(error))
+    }
   }
 
   const openDetails = (purchase) => {
@@ -438,17 +410,12 @@ export default function Purchases() {
     setShowDetails(true)
   }
 
-  const getSupplierName = (supplierId) =>
-    suppliers.find((supplier) => supplier.id === supplierId)
-      ?.companyName || 'Unknown supplier'
-
   const getStatusClass = (status) => {
     const classes = {
       completed: 'bg-green-50 text-green-700',
       draft: 'bg-amber-50 text-amber-700',
       cancelled: 'bg-red-50 text-red-700',
     }
-
     return classes[status] || 'bg-slate-100 text-slate-600'
   }
 
@@ -457,18 +424,13 @@ export default function Purchases() {
 
   return (
     <div className="space-y-6">
-
       {/* Summary Cards */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
         <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
           <div className="flex items-center justify-between">
             <div>
-              <p className="text-sm text-slate-500">
-                Total Purchases
-              </p>
-              <h2 className="mt-2 text-2xl font-bold text-slate-800">
-                {purchases.length}
-              </h2>
+              <p className="text-sm text-slate-500">Total Purchases</p>
+              <h2 className="mt-2 text-2xl font-bold text-slate-800">{purchases.length}</h2>
             </div>
             <div className="rounded-lg bg-blue-50 p-3 text-blue-600">
               <ShoppingCart size={23} />
@@ -479,9 +441,7 @@ export default function Purchases() {
         <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
           <div className="flex items-center justify-between">
             <div>
-              <p className="text-sm text-slate-500">
-                Completed Purchase Value
-              </p>
+              <p className="text-sm text-slate-500">Completed Purchase Value</p>
               <h2 className="mt-2 text-xl font-bold text-slate-800">
                 {formatCurrency(totalPurchaseValue)}
               </h2>
@@ -495,12 +455,8 @@ export default function Purchases() {
         <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
           <div className="flex items-center justify-between">
             <div>
-              <p className="text-sm text-slate-500">
-                Draft Purchases
-              </p>
-              <h2 className="mt-2 text-2xl font-bold text-slate-800">
-                {draftCount}
-              </h2>
+              <p className="text-sm text-slate-500">Draft Purchases</p>
+              <h2 className="mt-2 text-2xl font-bold text-slate-800">{draftCount}</h2>
             </div>
             <div className="rounded-lg bg-amber-50 p-3 text-amber-600">
               <FileText size={23} />
@@ -511,25 +467,39 @@ export default function Purchases() {
 
       {/* Purchase List */}
       <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
-
         <div className="flex flex-col gap-4 border-b border-slate-100 p-5 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <h2 className="text-lg font-semibold text-slate-800">
-              Purchase Records
-            </h2>
+            <h2 className="text-lg font-semibold text-slate-800">Purchase Records</h2>
             <p className="mt-1 text-sm text-slate-500">
               Manage supplier invoices and incoming stock.
             </p>
           </div>
-
-          <button
-            onClick={openAddModal}
-            className="flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-medium text-white hover:bg-blue-700"
-          >
-            <Plus size={18} />
-            New Purchase
-          </button>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={loadData}
+              disabled={loading}
+              title="Refresh purchases"
+              className="flex items-center justify-center gap-2 rounded-lg border border-slate-200 px-3 py-2.5 text-sm font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+            >
+              <RefreshCw size={16} className={loading ? 'animate-spin' : ''} />
+            </button>
+            <button
+              type="button"
+              onClick={openAddModal}
+              className="flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-medium text-white hover:bg-blue-700"
+            >
+              <Plus size={18} />
+              New Purchase
+            </button>
+          </div>
         </div>
+
+        {pageError && (
+          <div className="border-b border-red-100 bg-red-50 px-5 py-3 text-sm text-red-700">
+            {pageError}
+          </div>
+        )}
 
         <div className="flex flex-col gap-3 border-b border-slate-100 p-5 sm:flex-row">
           <div className="relative max-w-md flex-1">
@@ -545,7 +515,6 @@ export default function Purchases() {
               className="w-full rounded-lg border border-slate-200 py-2.5 pl-10 pr-4 text-sm outline-none focus:border-blue-500"
             />
           </div>
-
           <select
             value={statusFilter}
             onChange={(event) => setStatusFilter(event.target.value)}
@@ -571,99 +540,95 @@ export default function Purchases() {
                 <th className="px-5 py-4 text-right font-semibold">Actions</th>
               </tr>
             </thead>
-
             <tbody className="divide-y divide-slate-100">
-              {filteredPurchases.map((purchase) => (
-                <tr key={purchase.id} className="hover:bg-slate-50">
-                  <td className="px-5 py-4 font-semibold text-slate-800">
-                    {purchase.invoiceNumber}
-                  </td>
-
-                  <td className="px-5 py-4 text-slate-700">
-                    {getSupplierName(purchase.supplierId)}
-                  </td>
-
-                  <td className="px-5 py-4 text-slate-600">
-                    {purchase.purchaseDate}
-                  </td>
-
-                  <td className="px-5 py-4 text-slate-600">
-                    {purchase.items.length} products
-                  </td>
-
-                  <td className="px-5 py-4 font-semibold text-slate-800">
-                    {formatCurrency(purchase.total)}
-                  </td>
-
-                  <td className="px-5 py-4">
-                    <span
-                      className={`rounded-full px-3 py-1 text-xs font-medium capitalize ${getStatusClass(
-                        purchase.status,
-                      )}`}
-                    >
-                      {purchase.status}
-                    </span>
-                  </td>
-
-                  <td className="px-5 py-4">
-                    <div className="flex justify-end gap-1">
-                      <button
-                        onClick={() => openDetails(purchase)}
-                        title="View purchase"
-                        className="rounded-lg p-2 text-slate-600 hover:bg-slate-100"
-                      >
-                        <Eye size={17} />
-                      </button>
-
-                      {purchase.status === 'draft' && (
-                        <>
-                          <button
-                            onClick={() => openEditModal(purchase)}
-                            title="Edit purchase"
-                            className="rounded-lg p-2 text-blue-600 hover:bg-blue-50"
-                          >
-                            <Pencil size={17} />
-                          </button>
-
-                          <button
-                            onClick={() => completePurchase(purchase)}
-                            title="Complete purchase"
-                            className="rounded-lg p-2 text-green-600 hover:bg-green-50"
-                          >
-                            <ShoppingCart size={17} />
-                          </button>
-
-                          <button
-                            onClick={() => cancelPurchase(purchase)}
-                            title="Cancel purchase"
-                            className="rounded-lg p-2 text-amber-600 hover:bg-amber-50"
-                          >
-                            <X size={17} />
-                          </button>
-
-                          <button
-                            onClick={() => deletePurchase(purchase)}
-                            title="Delete purchase"
-                            className="rounded-lg p-2 text-red-600 hover:bg-red-50"
-                          >
-                            <Trash2 size={17} />
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  </td>
-                </tr>
-              ))}
-
-              {filteredPurchases.length === 0 && (
+              {loading ? (
                 <tr>
-                  <td
-                    colSpan="7"
-                    className="px-5 py-12 text-center text-slate-500"
-                  >
-                    No purchase records found.
+                  <td colSpan="7" className="px-5 py-12 text-center text-slate-500">
+                    Loading purchase records...
                   </td>
                 </tr>
+              ) : (
+                <>
+                  {filteredPurchases.map((purchase) => (
+                    <tr key={purchase.id} className="hover:bg-slate-50">
+                      <td className="px-5 py-4 font-semibold text-slate-800">
+                        {purchase.invoiceNumber}
+                      </td>
+                      <td className="px-5 py-4 text-slate-700">
+                        {getSupplierName(purchase.supplierId, purchase.supplierName)}
+                      </td>
+                      <td className="px-5 py-4 text-slate-600">{purchase.purchaseDate}</td>
+                      <td className="px-5 py-4 text-slate-600">
+                        {purchase.items.length} products
+                      </td>
+                      <td className="px-5 py-4 font-semibold text-slate-800">
+                        {formatCurrency(purchase.total)}
+                      </td>
+                      <td className="px-5 py-4">
+                        <span
+                          className={`rounded-full px-3 py-1 text-xs font-medium capitalize ${getStatusClass(purchase.status)}`}
+                        >
+                          {purchase.status}
+                        </span>
+                      </td>
+                      <td className="px-5 py-4">
+                        <div className="flex justify-end gap-1">
+                          <button
+                            type="button"
+                            onClick={() => openDetails(purchase)}
+                            title="View purchase"
+                            className="rounded-lg p-2 text-slate-600 hover:bg-slate-100"
+                          >
+                            <Eye size={17} />
+                          </button>
+                          {purchase.status === 'draft' && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => openEditModal(purchase)}
+                                title="Edit purchase"
+                                className="rounded-lg p-2 text-blue-600 hover:bg-blue-50"
+                              >
+                                <Pencil size={17} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => completePurchase(purchase)}
+                                title="Complete purchase"
+                                className="rounded-lg p-2 text-green-600 hover:bg-green-50"
+                              >
+                                <ShoppingCart size={17} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => cancelPurchase(purchase)}
+                                title="Cancel purchase"
+                                className="rounded-lg p-2 text-amber-600 hover:bg-amber-50"
+                              >
+                                <X size={17} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => deletePurchase(purchase)}
+                                title="Delete purchase"
+                                className="rounded-lg p-2 text-red-600 hover:bg-red-50"
+                              >
+                                <Trash2 size={17} />
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                  {filteredPurchases.length === 0 && (
+                    <tr>
+                      <td colSpan="7" className="px-5 py-12 text-center text-slate-500">
+                        No purchase records found.
+                      </td>
+                    </tr>
+                  )}
+                </>
               )}
             </tbody>
           </table>
@@ -678,7 +643,6 @@ export default function Purchases() {
       {showModal && (
         <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-slate-900/50 p-4">
           <div className="my-6 w-full max-w-5xl rounded-xl bg-white shadow-xl">
-
             <div className="flex items-center justify-between border-b border-slate-100 p-5">
               <div>
                 <h2 className="text-lg font-semibold text-slate-800">
@@ -688,9 +652,9 @@ export default function Purchases() {
                   Enter invoice details and add purchased products.
                 </p>
               </div>
-
               <button
-                onClick={() => setShowModal(false)}
+                type="button"
+                onClick={closeFormModal}
                 className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"
               >
                 <X size={20} />
@@ -698,13 +662,9 @@ export default function Purchases() {
             </div>
 
             <form onSubmit={handleSubmit} className="space-y-6 p-5">
-
               {/* Invoice Information */}
               <div>
-                <h3 className="mb-4 font-semibold text-slate-800">
-                  Invoice Information
-                </h3>
-
+                <h3 className="mb-4 font-semibold text-slate-800">Invoice Information</h3>
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                   <div>
                     <label className="mb-1.5 block text-sm font-medium text-slate-700">
@@ -719,7 +679,6 @@ export default function Purchases() {
                       required
                     />
                   </div>
-
                   <div>
                     <label className="mb-1.5 block text-sm font-medium text-slate-700">
                       Supplier *
@@ -733,16 +692,17 @@ export default function Purchases() {
                     >
                       <option value="">Select supplier</option>
                       {suppliers.map((supplier) => (
-                        <option
-                          key={supplier.id}
-                          value={supplier.id}
-                        >
+                        <option key={supplier.id} value={supplier.id}>
                           {supplier.companyName}
                         </option>
                       ))}
                     </select>
+                    {suppliers.length === 0 && (
+                      <p className="mt-1 text-xs text-amber-700">
+                        Add an active supplier before creating a purchase.
+                      </p>
+                    )}
                   </div>
-
                   <div>
                     <label className="mb-1.5 block text-sm font-medium text-slate-700">
                       Purchase Date *
@@ -762,10 +722,7 @@ export default function Purchases() {
               {/* Product Items */}
               <div>
                 <div className="mb-4 flex items-center justify-between">
-                  <h3 className="font-semibold text-slate-800">
-                    Purchase Items
-                  </h3>
-
+                  <h3 className="font-semibold text-slate-800">Purchase Items</h3>
                   <button
                     type="button"
                     onClick={addItem}
@@ -779,17 +736,13 @@ export default function Purchases() {
                 <div className="space-y-4">
                   {form.items.map((item, index) => {
                     const details = getItemDetails(item, products)
-
+                    const unitOptions = getPurchaseUnitOptions(details.product)
                     return (
-                      <div
-                        key={index}
-                        className="rounded-xl border border-slate-200 p-4"
-                      >
+                      <div key={index} className="rounded-xl border border-slate-200 p-4">
                         <div className="mb-3 flex items-center justify-between">
                           <p className="text-sm font-semibold text-slate-700">
                             Product {index + 1}
                           </p>
-
                           {form.items.length > 1 && (
                             <button
                               type="button"
@@ -803,30 +756,21 @@ export default function Purchases() {
                         </div>
 
                         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-
                           <div>
                             <label className="mb-1.5 block text-xs font-medium text-slate-600">
                               Product *
                             </label>
-
                             <select
                               value={item.productId}
                               onChange={(event) =>
-                                handleItemChange(
-                                  index,
-                                  'productId',
-                                  event.target.value,
-                                )
+                                handleItemChange(index, 'productId', event.target.value)
                               }
                               className={inputClass}
                               required
                             >
                               <option value="">Select product</option>
                               {products.map((product) => (
-                                <option
-                                  key={product.id}
-                                  value={product.id}
-                                >
+                                <option key={product.id} value={product.id}>
                                   {product.name}
                                 </option>
                               ))}
@@ -837,21 +781,20 @@ export default function Purchases() {
                             <label className="mb-1.5 block text-xs font-medium text-slate-600">
                               Purchase Unit *
                             </label>
-
                             <select
                               value={item.purchaseUnit}
                               onChange={(event) =>
-                                handleItemChange(
-                                  index,
-                                  'purchaseUnit',
-                                  event.target.value,
-                                )
+                                handleItemChange(index, 'purchaseUnit', event.target.value)
                               }
                               className={inputClass}
                               required
+                              disabled={!details.product}
                             >
-                              <option value="carton">Carton</option>
-                              <option value="bottle">Bottle</option>
+                              {unitOptions.map((unit) => (
+                                <option key={unit} value={unit}>
+                                  {unit.charAt(0).toUpperCase() + unit.slice(1)}
+                                </option>
+                              ))}
                             </select>
                           </div>
 
@@ -859,18 +802,13 @@ export default function Purchases() {
                             <label className="mb-1.5 block text-xs font-medium text-slate-600">
                               Quantity *
                             </label>
-
                             <input
                               type="number"
                               min="0.01"
                               step="0.01"
                               value={item.quantity}
                               onChange={(event) =>
-                                handleItemChange(
-                                  index,
-                                  'quantity',
-                                  event.target.value,
-                                )
+                                handleItemChange(index, 'quantity', event.target.value)
                               }
                               className={inputClass}
                               placeholder="Enter quantity"
@@ -880,20 +818,15 @@ export default function Purchases() {
 
                           <div>
                             <label className="mb-1.5 block text-xs font-medium text-slate-600">
-                              Price per {item.purchaseUnit} *
+                              Price per {item.purchaseUnit || 'unit'} *
                             </label>
-
                             <input
                               type="number"
                               min="0"
                               step="0.01"
                               value={item.unitPrice}
                               onChange={(event) =>
-                                handleItemChange(
-                                  index,
-                                  'unitPrice',
-                                  event.target.value,
-                                )
+                                handleItemChange(index, 'unitPrice', event.target.value)
                               }
                               className={inputClass}
                               placeholder="Enter price"
@@ -904,9 +837,7 @@ export default function Purchases() {
 
                         <div className="mt-4 grid grid-cols-1 gap-3 rounded-lg bg-slate-50 p-3 sm:grid-cols-3">
                           <div>
-                            <p className="text-xs text-slate-500">
-                              Conversion Factor
-                            </p>
+                            <p className="text-xs text-slate-500">Conversion Factor</p>
                             <p className="mt-1 font-semibold text-slate-800">
                               {details.conversionFactor || '—'}
                               {details.product
@@ -914,23 +845,15 @@ export default function Purchases() {
                                 : ''}
                             </p>
                           </div>
-
                           <div>
-                            <p className="text-xs text-slate-500">
-                              Total Base Quantity
-                            </p>
+                            <p className="text-xs text-slate-500">Total Base Quantity</p>
                             <p className="mt-1 font-semibold text-slate-800">
                               {details.baseQuantity}
-                              {details.product
-                                ? ` ${details.product.baseUnit}(s)`
-                                : ''}
+                              {details.product ? ` ${details.product.baseUnit}(s)` : ''}
                             </p>
                           </div>
-
                           <div>
-                            <p className="text-xs text-slate-500">
-                              Item Subtotal
-                            </p>
+                            <p className="text-xs text-slate-500">Item Subtotal</p>
                             <p className="mt-1 font-bold text-blue-600">
                               {formatCurrency(details.total)}
                             </p>
@@ -960,9 +883,7 @@ export default function Purchases() {
               {/* Grand Total */}
               <div className="flex justify-end">
                 <div className="w-full max-w-sm rounded-xl bg-blue-50 p-5">
-                  <p className="text-sm text-slate-600">
-                    Purchase Grand Total
-                  </p>
+                  <p className="text-sm text-slate-600">Purchase Grand Total</p>
                   <h2 className="mt-2 text-2xl font-bold text-blue-700">
                     {formatCurrency(calculateTotal(form.items))}
                   </h2>
@@ -972,20 +893,24 @@ export default function Purchases() {
               <div className="flex justify-end gap-3 border-t border-slate-100 pt-4">
                 <button
                   type="button"
-                  onClick={() => setShowModal(false)}
-                  className="rounded-lg border border-slate-200 px-4 py-2.5 text-sm font-medium text-slate-600 hover:bg-slate-50"
+                  onClick={closeFormModal}
+                  disabled={saving}
+                  className="rounded-lg border border-slate-200 px-4 py-2.5 text-sm font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50"
                 >
                   Cancel
                 </button>
-
                 <button
                   type="submit"
-                  className="rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-blue-700"
+                  disabled={saving || suppliers.length === 0 || products.length === 0}
+                  className="rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
                 >
-                  {editingPurchase ? 'Update Purchase' : 'Save as Draft'}
+                  {saving
+                    ? 'Saving...'
+                    : editingPurchase
+                      ? 'Update Purchase'
+                      : 'Save as Draft'}
                 </button>
               </div>
-
             </form>
           </div>
         </div>
@@ -995,18 +920,15 @@ export default function Purchases() {
       {showDetails && selectedPurchase && (
         <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-900/50 p-4">
           <div className="my-6 w-full max-w-3xl rounded-xl bg-white shadow-xl">
-
             <div className="flex items-center justify-between border-b border-slate-100 p-5">
               <div>
-                <h2 className="text-lg font-semibold text-slate-800">
-                  Purchase Details
-                </h2>
+                <h2 className="text-lg font-semibold text-slate-800">Purchase Details</h2>
                 <p className="mt-1 text-sm text-slate-500">
                   Invoice: {selectedPurchase.invoiceNumber}
                 </p>
               </div>
-
               <button
+                type="button"
                 onClick={() => setShowDetails(false)}
                 className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"
               >
@@ -1019,23 +941,19 @@ export default function Purchases() {
                 <div>
                   <p className="text-xs text-slate-500">Supplier</p>
                   <p className="mt-1 font-medium text-slate-800">
-                    {getSupplierName(selectedPurchase.supplierId)}
+                    {getSupplierName(selectedPurchase.supplierId, selectedPurchase.supplierName)}
                   </p>
                 </div>
-
                 <div>
                   <p className="text-xs text-slate-500">Purchase Date</p>
                   <p className="mt-1 font-medium text-slate-800">
                     {selectedPurchase.purchaseDate}
                   </p>
                 </div>
-
                 <div>
                   <p className="text-xs text-slate-500">Status</p>
                   <span
-                    className={`mt-1 inline-block rounded-full px-3 py-1 text-xs font-medium capitalize ${getStatusClass(
-                      selectedPurchase.status,
-                    )}`}
+                    className={`mt-1 inline-block rounded-full px-3 py-1 text-xs font-medium capitalize ${getStatusClass(selectedPurchase.status)}`}
                   >
                     {selectedPurchase.status}
                   </span>
@@ -1052,28 +970,24 @@ export default function Purchases() {
                       <th className="px-4 py-3">Subtotal</th>
                     </tr>
                   </thead>
-
                   <tbody className="divide-y divide-slate-100">
                     {selectedPurchase.items.map((item, index) => {
+                      const product = products.find((entry) => entry.id === item.productId)
                       const details = getItemDetails(item, products)
-
                       return (
-                        <tr key={index}>
+                        <tr key={item.id || index}>
                           <td className="px-4 py-3 font-medium text-slate-800">
-                            {details.product?.name || 'Unknown product'}
+                            {item.productName || product?.name || 'Unknown product'}
                           </td>
-
                           <td className="px-4 py-3 text-slate-600">
                             {item.quantity} {item.purchaseUnit}
                           </td>
-
                           <td className="px-4 py-3 text-slate-600">
-                            {details.baseQuantity}{' '}
-                            {details.product?.baseUnit}
+                            {item.baseQuantity || details.baseQuantity}{' '}
+                            {product?.baseUnit || ''}
                           </td>
-
                           <td className="px-4 py-3 font-medium text-slate-800">
-                            {formatCurrency(details.total)}
+                            {formatCurrency(item.total ?? details.total)}
                           </td>
                         </tr>
                       )
@@ -1085,17 +999,13 @@ export default function Purchases() {
               {selectedPurchase.notes && (
                 <div>
                   <p className="text-xs text-slate-500">Notes</p>
-                  <p className="mt-1 text-sm text-slate-700">
-                    {selectedPurchase.notes}
-                  </p>
+                  <p className="mt-1 text-sm text-slate-700">{selectedPurchase.notes}</p>
                 </div>
               )}
 
               <div className="flex justify-end border-t border-slate-100 pt-4">
                 <div>
-                  <p className="text-sm text-slate-500">
-                    Grand Total
-                  </p>
+                  <p className="text-sm text-slate-500">Grand Total</p>
                   <h2 className="mt-1 text-2xl font-bold text-blue-700">
                     {formatCurrency(selectedPurchase.total)}
                   </h2>
