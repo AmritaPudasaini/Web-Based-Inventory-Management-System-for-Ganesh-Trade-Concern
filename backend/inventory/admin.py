@@ -11,6 +11,7 @@ from .models import (
     Sale,
     SaleItem,
     StockMovement,
+    UserProfile
 )
 from .services import complete_purchase
 
@@ -136,3 +137,10 @@ class StockMovementAdmin(admin.ModelAdmin):
     search_fields = ("product__name", "reference")
     list_filter = ("movement_type", "created_at")
     readonly_fields = ("created_at",)
+
+@admin.register(UserProfile)
+class UserProfileAdmin(admin.ModelAdmin):
+    list_display = ("user", "role", "created_at", "updated_at")
+    list_filter = ("role",)
+    search_fields = ("user__username", "user__email")
+    ordering = ("user__username",)

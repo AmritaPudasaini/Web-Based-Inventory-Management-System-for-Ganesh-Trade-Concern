@@ -1,4 +1,5 @@
 
+from django.urls import path
 from rest_framework.routers import DefaultRouter
 
 from .views import (
@@ -10,6 +11,9 @@ from .views import (
     PurchaseViewSet,
     SaleViewSet,
     StockViewSet,
+    LoginView,
+    LogoutView,
+    CurrentUserView,
 )
 
 
@@ -24,4 +28,11 @@ router.register("sales", SaleViewSet, basename="sale")
 router.register("stock", StockViewSet, basename="stock")
 router.register("dashboard", DashboardViewSet, basename="dashboard")
 
-urlpatterns = router.urls
+
+urlpatterns = [
+    path("auth/login/", LoginView.as_view(), name="login"),
+    path("auth/logout/", LogoutView.as_view(), name="logout"),
+    path("auth/me/", CurrentUserView.as_view(), name="current-user"),
+]
+
+urlpatterns += router.urls

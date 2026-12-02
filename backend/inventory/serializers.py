@@ -2,6 +2,8 @@
 from decimal import Decimal
 
 from django.db import transaction
+from django.contrib.auth import authenticate, get_user_model
+
 from rest_framework import serializers
 
 from .models import (
@@ -13,6 +15,7 @@ from .models import (
     PurchaseItem,
     Sale,
     SaleItem,
+    UserProfile,
 )
 
 
@@ -514,3 +517,66 @@ class ProductSerializer(serializers.ModelSerializer):
             })
 
         return attrs
+
+
+# ==========================================
+# AUTHENTICATION SERIALIZERS
+# ==========================================
+
+class LoginSerializer(serializers.Serializer):
+    username = serializers.CharField()
+
+    password = serializers.CharField(
+        write_only=True,
+        style={"input_type": "password"}
+    )
+
+    def validate(self, attrs):
+        username = attrs.get("username")
+        password = attrs.get("password")
+
+        request = self.context.get("request")
+
+        user = authenticate(
+            request=request,
+            username=username,
+            password=password,
+        )
+
+        if not user:
+            raise serializers.ValidationError(
+                "Invalid username or password."
+            )
+
+        if not user.is_active:
+            raise serializers.ValidationError(
+                "This account is inactive."
+            )
+
+        profile, _ = UserProfile.objects.get_or_create(
+            user=user
+        )
+
+        attrs["user"] = user
+        attrs["role"] = profile.role
+
+        return attrs
+
+
+class UserSerializer(serializers.ModelSerializer):
+    role = serializers.CharField(
+        source="profile.role",
+        read_only=True
+    )
+
+    class Meta:
+        model = get_user_model()
+
+        fields = [
+            "id",
+            "username",
+            "email",
+            "first_name",
+            "last_name",
+            "role",
+        ]

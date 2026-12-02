@@ -1,6 +1,7 @@
 
 from django.db import models
 from decimal import Decimal
+from django.conf import settings
 
 # ==========================================
 # 1. CATEGORY
@@ -381,3 +382,37 @@ class StockMovement(models.Model):
 
     def __str__(self):
         return f"{self.product.name} - {self.movement_type}"
+
+
+# ==========================================
+# 9. USER PROFILE AND ROLE MANAGEMENT
+# ==========================================
+
+class UserProfile(models.Model):
+
+    ROLE_CHOICES = [
+        ("owner", "Owner"),
+        ("manager", "Manager"),
+        ("staff", "Staff"),
+    ]
+
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="profile",
+    )
+
+    role = models.CharField(
+        max_length=20,
+        choices=ROLE_CHOICES,
+        default="staff",
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["user__username"]
+
+    def __str__(self):
+        return f"{self.user.username} - {self.get_role_display()}"
