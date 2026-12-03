@@ -4,13 +4,10 @@ from django.db.models import ProtectedError
 from rest_framework import viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
-from rest_framework.permissions import AllowAny
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from rest_framework.permissions import IsAuthenticated
 from rest_framework.authtoken.models import Token
-
-from .serializers import LoginSerializer, UserSerializer
 
 from .models import (
     Category,
@@ -18,17 +15,20 @@ from .models import (
     Product,
     Purchase,
     Sale,
-    StockMovement,
     Supplier,
 )
+
+from .permissions import InventoryRolePermission
 
 from .serializers import (
     CategorySerializer,
     CustomerSerializer,
+    LoginSerializer,
     ProductSerializer,
     PurchaseSerializer,
     SaleSerializer,
     SupplierSerializer,
+    UserSerializer,
 )
 
 from .services import (
@@ -37,8 +37,13 @@ from .services import (
     complete_sale,
 )
 
+
+# ==========================================
+# DASHBOARD
+# ==========================================
+
 class DashboardViewSet(viewsets.ViewSet):
-    permission_classes = [AllowAny]
+    permission_classes = [InventoryRolePermission]
 
     def list(self, request):
         products = Product.objects.filter(is_active=True)
@@ -59,6 +64,15 @@ class DashboardViewSet(viewsets.ViewSet):
             ):
                 low_stock_count += 1
 
+        # Staff receives limited dashboard information.
+        if request.user.profile.role == "staff":
+            return Response({
+                "total_products": products.count(),
+                "total_stock": total_stock,
+                "low_stock_count": low_stock_count,
+            })
+
+        # Owner and Manager receive full dashboard information.
         return Response({
             "total_products": products.count(),
             "total_categories": Category.objects.filter(
@@ -82,8 +96,12 @@ class DashboardViewSet(viewsets.ViewSet):
         })
 
 
+# ==========================================
+# STOCK
+# ==========================================
+
 class StockViewSet(viewsets.ViewSet):
-    permission_classes = [AllowAny]
+    permission_classes = [InventoryRolePermission]
 
     def list(self, request):
         products = Product.objects.select_related(
@@ -113,6 +131,10 @@ class StockViewSet(viewsets.ViewSet):
         return Response(data)
 
 
+# ==========================================
+# PURCHASES
+# ==========================================
+
 class PurchaseViewSet(viewsets.ModelViewSet):
     queryset = Purchase.objects.select_related(
         "supplier"
@@ -121,7 +143,7 @@ class PurchaseViewSet(viewsets.ModelViewSet):
     ).all()
 
     serializer_class = PurchaseSerializer
-    permission_classes = [AllowAny]
+    permission_classes = [InventoryRolePermission]
 
     def perform_update(self, serializer):
         if serializer.instance.status != "draft":
@@ -172,6 +194,9 @@ class PurchaseViewSet(viewsets.ModelViewSet):
         )
 
 
+# ==========================================
+# SALES
+# ==========================================
 
 class SaleViewSet(viewsets.ModelViewSet):
     queryset = Sale.objects.select_related(
@@ -181,7 +206,7 @@ class SaleViewSet(viewsets.ModelViewSet):
     ).all()
 
     serializer_class = SaleSerializer
-    permission_classes = [AllowAny]
+    permission_classes = [InventoryRolePermission]
 
     def perform_update(self, serializer):
         if serializer.instance.status != "draft":
@@ -232,7 +257,12 @@ class SaleViewSet(viewsets.ModelViewSet):
         )
 
 
+# ==========================================
+# SAFE DELETE
+# ==========================================
+
 class SafeDeleteViewSet(viewsets.ModelViewSet):
+    permission_classes = [InventoryRolePermission]
 
     def perform_destroy(self, instance):
         try:
@@ -247,23 +277,39 @@ class SafeDeleteViewSet(viewsets.ModelViewSet):
             })
 
 
+# ==========================================
+# CATEGORIES
+# ==========================================
+
 class CategoryViewSet(SafeDeleteViewSet):
     queryset = Category.objects.all()
     serializer_class = CategorySerializer
-    permission_classes = [AllowAny]
+    permission_classes = [InventoryRolePermission]
 
+
+# ==========================================
+# SUPPLIERS
+# ==========================================
 
 class SupplierViewSet(SafeDeleteViewSet):
     queryset = Supplier.objects.all()
     serializer_class = SupplierSerializer
-    permission_classes = [AllowAny]
+    permission_classes = [InventoryRolePermission]
 
+
+# ==========================================
+# CUSTOMERS
+# ==========================================
 
 class CustomerViewSet(SafeDeleteViewSet):
     queryset = Customer.objects.all()
     serializer_class = CustomerSerializer
-    permission_classes = [AllowAny]
+    permission_classes = [InventoryRolePermission]
 
+
+# ==========================================
+# PRODUCTS
+# ==========================================
 
 class ProductViewSet(SafeDeleteViewSet):
     queryset = Product.objects.select_related(
@@ -271,11 +317,11 @@ class ProductViewSet(SafeDeleteViewSet):
     ).all()
 
     serializer_class = ProductSerializer
-    permission_classes = [AllowAny]
+    permission_classes = [InventoryRolePermission]
 
 
 # ==========================================
-# AUTHENTICATION VIEWS
+# AUTHENTICATION
 # ==========================================
 
 class LoginView(APIView):
