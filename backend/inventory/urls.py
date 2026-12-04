@@ -14,6 +14,7 @@ from .views import (
     LoginView,
     LogoutView,
     CurrentUserView,
+    SystemSettingsView,
 )
 
 
@@ -33,6 +34,11 @@ urlpatterns = [
     path("auth/login/", LoginView.as_view(), name="login"),
     path("auth/logout/", LogoutView.as_view(), name="logout"),
     path("auth/me/", CurrentUserView.as_view(), name="current-user"),
+    path(
+    "settings/",
+    SystemSettingsView.as_view(),
+    name="system-settings",
+),
 ]
 
 urlpatterns += router.urls

@@ -1,5 +1,4 @@
-
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   Building2,
   Package,
@@ -7,9 +6,9 @@ import {
   Bell,
   Save,
   RotateCcw,
-  Settings as SettingsIcon,
   CheckCircle2,
 } from 'lucide-react'
+import api from '../services/api'
 
 const initialCompany = {
   companyName: 'Ganesh Trade Concern',
@@ -24,7 +23,6 @@ const initialInventory = {
   defaultUnit: 'bottle',
   unitsPerCarton: 12,
   lowStockThreshold: 24,
-  allowNegativeStock: false,
 }
 
 const initialInvoice = {
@@ -54,7 +52,6 @@ function SectionHeading({ icon: Icon, title, description }) {
       <div className="rounded-lg bg-blue-50 p-2.5 text-blue-600">
         <Icon size={21} />
       </div>
-
       <div>
         <h3 className="font-semibold text-slate-800">{title}</h3>
         <p className="mt-1 text-sm text-slate-500">{description}</p>
@@ -72,7 +69,6 @@ function Field({ label, name, value, onChange, placeholder, type = 'text' }) {
       >
         {label}
       </label>
-
       <input
         id={name}
         name={name}
@@ -113,33 +109,121 @@ function Toggle({ label, description, checked, onChange }) {
   )
 }
 
+function settingsToState(data) {
+  return {
+    company: {
+      companyName: data.company_name,
+      ownerName: data.owner_name,
+      address: data.address,
+      phone: data.phone,
+      email: data.email,
+      panNumber: data.pan_number,
+    },
+    inventory: {
+      defaultUnit: data.default_unit,
+      unitsPerCarton: Number(data.units_per_carton),
+      lowStockThreshold: Number(data.low_stock_threshold),
+    },
+    invoice: {
+      prefix: data.invoice_prefix,
+      startingNumber: data.starting_invoice_number,
+      currency: data.currency,
+      showCompanyDetails: data.show_company_details,
+      showPanNumber: data.show_pan_number,
+    },
+    notifications: {
+      lowStock: data.notify_low_stock,
+      outOfStock: data.notify_out_of_stock,
+      newPurchase: data.notify_new_purchase,
+      newSale: data.notify_new_sale,
+    },
+  }
+}
+
+function stateToPayload(company, inventory, invoice, notifications) {
+  return {
+    company_name: company.companyName,
+    owner_name: company.ownerName,
+    address: company.address,
+    phone: company.phone,
+    email: company.email,
+    pan_number: company.panNumber,
+
+    default_unit: inventory.defaultUnit,
+    units_per_carton: inventory.unitsPerCarton,
+    low_stock_threshold: inventory.lowStockThreshold,
+
+    invoice_prefix: invoice.prefix,
+    starting_invoice_number: invoice.startingNumber,
+    currency: invoice.currency,
+    show_company_details: invoice.showCompanyDetails,
+    show_pan_number: invoice.showPanNumber,
+
+    notify_low_stock: notifications.lowStock,
+    notify_out_of_stock: notifications.outOfStock,
+    notify_new_purchase: notifications.newPurchase,
+    notify_new_sale: notifications.newSale,
+  }
+}
+
 export default function Settings() {
   const [company, setCompany] = useState(initialCompany)
   const [inventory, setInventory] = useState(initialInventory)
   const [invoice, setInvoice] = useState(initialInvoice)
   const [notifications, setNotifications] = useState(initialNotifications)
 
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
+  const [error, setError] = useState('')
+
+  const applySettings = (data) => {
+    const settings = settingsToState(data)
+    setCompany(settings.company)
+    setInventory(settings.inventory)
+    setInvoice(settings.invoice)
+    setNotifications(settings.notifications)
+  }
+
+  useEffect(() => {
+    const loadSettings = async () => {
+      try {
+        setLoading(true)
+        setError('')
+
+        const response = await api.get('settings/')
+        applySettings(response.data)
+      } catch (err) {
+        console.error('Failed to load settings:', err)
+        setError(
+          err.response?.data?.detail ||
+          'Unable to load settings. Please refresh the page and try again.',
+        )
+      } finally {
+        setLoading(false)
+      }
+    }
+
+    loadSettings()
+  }, [])
 
   const updateCompany = (event) => {
     const { name, value } = event.target
     setCompany((previous) => ({ ...previous, [name]: value }))
     setSaved(false)
+    setError('')
   }
 
   const updateInventory = (event) => {
-    const { name, value, type, checked } = event.target
+    const { name, value } = event.target
 
     setInventory((previous) => ({
       ...previous,
-      [name]: type === 'checkbox'
-        ? checked
-        : type === 'number'
-          ? Number(value)
-          : value,
+      [name]: name === 'defaultUnit' ? value : Number(value),
     }))
 
     setSaved(false)
+    setError('')
   }
 
   const updateInvoice = (event) => {
@@ -147,14 +231,16 @@ export default function Settings() {
 
     setInvoice((previous) => ({
       ...previous,
-      [name]: type === 'checkbox'
-        ? checked
-        : type === 'number'
-          ? Number(value)
-          : value,
+      [name]:
+        type === 'checkbox'
+          ? checked
+          : type === 'number'
+            ? Number(value)
+            : value,
     }))
 
     setSaved(false)
+    setError('')
   }
 
   const updateNotification = (name, value) => {
@@ -163,47 +249,108 @@ export default function Settings() {
       [name]: value,
     }))
     setSaved(false)
+    setError('')
   }
 
-  const handleSave = (event) => {
+  const handleSave = async (event) => {
     event.preventDefault()
 
-    if (inventory.unitsPerCarton <= 0) {
-      alert('Units per carton must be greater than zero.')
+    if (inventory.unitsPerCarton < 1) {
+      setError('Units per carton must be greater than zero.')
       return
     }
 
     if (inventory.lowStockThreshold < 0) {
-      alert('Low stock threshold cannot be negative.')
+      setError('Low stock threshold cannot be negative.')
       return
     }
 
     if (invoice.startingNumber < 1) {
-      alert('Starting invoice number must be at least 1.')
+      setError('Starting invoice number must be at least 1.')
       return
     }
 
-    setSaved(true)
+    try {
+      setSaving(true)
+      setSaved(false)
+      setError('')
+
+      const payload = stateToPayload(
+        company,
+        inventory,
+        invoice,
+        notifications,
+      )
+
+      const response = await api.put('settings/', payload)
+
+      applySettings(response.data)
+      setSaved(true)
+    } catch (err) {
+      console.error('Failed to save settings:', err)
+
+      const responseData = err.response?.data
+      const message =
+        responseData?.detail ||
+        (responseData && typeof responseData === 'object'
+          ? Object.entries(responseData)
+              .map(([field, messages]) =>
+                `${field}: ${Array.isArray(messages) ? messages.join(', ') : messages}`,
+              )
+              .join(' | ')
+          : null) ||
+        'Unable to save settings. Please try again.'
+
+      setError(message)
+    } finally {
+      setSaving(false)
+    }
   }
 
-  const handleReset = () => {
+  const handleReset = async () => {
     const confirmed = window.confirm(
-      'Reset all settings to their original demonstration values?',
+      'Reset all settings to their original default values? This will update the saved settings in the database.',
     )
 
     if (!confirmed) return
 
-    setCompany(initialCompany)
-    setInventory(initialInventory)
-    setInvoice(initialInvoice)
-    setNotifications(initialNotifications)
-    setSaved(false)
+    try {
+      setSaving(true)
+      setSaved(false)
+      setError('')
+
+      const payload = stateToPayload(
+        initialCompany,
+        initialInventory,
+        initialInvoice,
+        initialNotifications,
+      )
+
+      const response = await api.put('settings/', payload)
+
+      applySettings(response.data)
+      setSaved(true)
+    } catch (err) {
+      console.error('Failed to reset settings:', err)
+      setError(
+        err.response?.data?.detail ||
+        'Unable to reset settings. Please try again.',
+      )
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  if (loading) {
+    return (
+      <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
+        Loading system settings...
+      </div>
+    )
   }
 
   return (
     <div className="space-y-6">
-
-      {/* Page Introduction */}
       <div>
         <h2 className="text-xl font-bold text-slate-800">
           System Settings
@@ -213,16 +360,20 @@ export default function Settings() {
         </p>
       </div>
 
-      {/* Save Status */}
       {saved && (
         <div className="flex items-center gap-2 rounded-lg border border-green-200 bg-green-50 p-3 text-sm text-green-700">
           <CheckCircle2 size={18} />
-          Settings saved in the current session.
+          Settings saved successfully.
+        </div>
+      )}
+
+      {error && (
+        <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+          {error}
         </div>
       )}
 
       <form onSubmit={handleSave} className="space-y-6">
-
         {/* Company Information */}
         <section className={sectionClass}>
           <SectionHeading
@@ -271,22 +422,12 @@ export default function Settings() {
               placeholder="Enter PAN number"
             />
 
-            <div>
-              <label
-                htmlFor="address"
-                className="mb-1.5 block text-sm font-medium text-slate-700"
-              >
-                Business Address
-              </label>
-
-              <input
-                id="address"
-                name="address"
-                value={company.address}
-                onChange={updateCompany}
-                className={inputClass}
-              />
-            </div>
+            <Field
+              label="Business Address"
+              name="address"
+              value={company.address}
+              onChange={updateCompany}
+            />
           </div>
         </section>
 
@@ -295,11 +436,10 @@ export default function Settings() {
           <SectionHeading
             icon={Package}
             title="Inventory Settings"
-            description="Configure stock units and low-stock warning preferences."
+            description="Configure default stock units and low-stock warning preferences."
           />
 
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-
             <div>
               <label
                 htmlFor="defaultUnit"
@@ -338,25 +478,9 @@ export default function Settings() {
               value={inventory.lowStockThreshold}
               onChange={updateInventory}
             />
-
           </div>
 
-          <div className="mt-5">
-            <Toggle
-              label="Allow Negative Stock"
-              description="Allow sales to be completed even when stock is insufficient."
-              checked={inventory.allowNegativeStock}
-              onChange={(value) => {
-                setInventory((previous) => ({
-                  ...previous,
-                  allowNegativeStock: value,
-                }))
-                setSaved(false)
-              }}
-            />
-          </div>
-
-          <p className="mt-3 rounded-lg bg-amber-50 p-3 text-xs leading-5 text-amber-800">
+          <p className="mt-5 rounded-lg bg-amber-50 p-3 text-xs leading-5 text-amber-800">
             Carton conversion is configured per product in the Products module.
             The units-per-carton value here is a default preference, not a
             replacement for each product's saved conversion factor.
@@ -372,7 +496,6 @@ export default function Settings() {
           />
 
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-
             <Field
               label="Invoice Prefix"
               name="prefix"
@@ -409,7 +532,6 @@ export default function Settings() {
                 <option value="USD">US Dollar (USD)</option>
               </select>
             </div>
-
           </div>
 
           <div className="mt-5">
@@ -423,6 +545,7 @@ export default function Settings() {
                   showCompanyDetails: value,
                 }))
                 setSaved(false)
+                setError('')
               }}
             />
 
@@ -436,6 +559,7 @@ export default function Settings() {
                   showPanNumber: value,
                 }))
                 setSaved(false)
+                setError('')
               }}
             />
           </div>
@@ -446,36 +570,41 @@ export default function Settings() {
           <SectionHeading
             icon={Bell}
             title="Notification Preferences"
-            description="Choose which system events should trigger notifications."
+            description="Choose your preferred system notification settings."
           />
 
           <Toggle
             label="Low Stock Alerts"
-            description="Notify when a product reaches its minimum stock level."
+            description="Preference for notifications when a product reaches its minimum stock level."
             checked={notifications.lowStock}
             onChange={(value) => updateNotification('lowStock', value)}
           />
 
           <Toggle
             label="Out of Stock Alerts"
-            description="Notify when a product's available quantity reaches zero."
+            description="Preference for notifications when a product's available quantity reaches zero."
             checked={notifications.outOfStock}
             onChange={(value) => updateNotification('outOfStock', value)}
           />
 
           <Toggle
             label="New Purchase Notifications"
-            description="Notify when a purchase is recorded."
+            description="Preference for notifications when a purchase is recorded."
             checked={notifications.newPurchase}
             onChange={(value) => updateNotification('newPurchase', value)}
           />
 
           <Toggle
             label="New Sales Notifications"
-            description="Notify when a sale is recorded."
+            description="Preference for notifications when a sale is recorded."
             checked={notifications.newSale}
             onChange={(value) => updateNotification('newSale', value)}
           />
+
+          <p className="mt-3 text-xs text-slate-500">
+            These are saved notification preferences. Automatic notification
+            delivery is not currently implemented.
+          </p>
         </section>
 
         {/* Actions */}
@@ -483,7 +612,8 @@ export default function Settings() {
           <button
             type="button"
             onClick={handleReset}
-            className="flex items-center justify-center gap-2 rounded-lg border border-slate-200 px-4 py-2.5 text-sm font-medium text-slate-600 hover:bg-slate-50"
+            disabled={saving}
+            className="flex items-center justify-center gap-2 rounded-lg border border-slate-200 px-4 py-2.5 text-sm font-medium text-slate-600 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
           >
             <RotateCcw size={17} />
             Reset Settings
@@ -491,55 +621,14 @@ export default function Settings() {
 
           <button
             type="submit"
-            className="flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-blue-700"
+            disabled={saving}
+            className="flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
           >
             <Save size={17} />
-            Save Settings
+            {saving ? 'Saving...' : 'Save Settings'}
           </button>
         </div>
-
       </form>
-
-      {/* System Information */}
-      <div className="rounded-xl border border-slate-200 bg-slate-50 p-5">
-        <div className="flex items-center gap-3">
-          <SettingsIcon size={20} className="text-slate-500" />
-          <h3 className="font-semibold text-slate-800">
-            System Information
-          </h3>
-        </div>
-
-        <div className="mt-4 grid grid-cols-1 gap-4 text-sm sm:grid-cols-2">
-          <div>
-            <p className="text-slate-500">Application</p>
-            <p className="mt-1 font-medium text-slate-800">
-              Ganesh Trade Concern IMS
-            </p>
-          </div>
-
-          <div>
-            <p className="text-slate-500">Version</p>
-            <p className="mt-1 font-medium text-slate-800">
-              1.0.0
-            </p>
-          </div>
-
-          <div>
-            <p className="text-slate-500">Frontend</p>
-            <p className="mt-1 font-medium text-slate-800">
-              React + Vite
-            </p>
-          </div>
-
-          <div>
-            <p className="text-slate-500">Backend</p>
-            <p className="mt-1 font-medium text-slate-800">
-              Django REST Framework
-            </p>
-          </div>
-        </div>
-      </div>
-
     </div>
   )
 }

@@ -16,6 +16,7 @@ from .models import (
     Sale,
     SaleItem,
     UserProfile,
+    SystemSettings,
 )
 
 
@@ -580,3 +581,42 @@ class UserSerializer(serializers.ModelSerializer):
             "last_name",
             "role",
         ]
+
+# ==========================================
+# SYSTEM SETTINGS SERIALIZER
+# ==========================================
+
+class SystemSettingsSerializer(serializers.ModelSerializer):
+
+    class Meta:
+        model = SystemSettings
+        fields = "__all__"
+        read_only_fields = ["id", "updated_at"]
+
+    def validate_units_per_carton(self, value):
+        if value < 1:
+            raise serializers.ValidationError(
+                "Units per carton must be greater than zero."
+            )
+        return value
+
+    def validate_low_stock_threshold(self, value):
+        if value < 0:
+            raise serializers.ValidationError(
+                "Low stock threshold cannot be negative."
+            )
+        return value
+
+    def validate_starting_invoice_number(self, value):
+        if value < 1:
+            raise serializers.ValidationError(
+                "Starting invoice number must be at least 1."
+            )
+        return value
+
+    def validate_currency(self, value):
+        if value not in ["NPR", "INR", "USD"]:
+            raise serializers.ValidationError(
+                "Currency must be NPR, INR, or USD."
+            )
+        return value

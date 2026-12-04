@@ -416,3 +416,112 @@ class UserProfile(models.Model):
 
     def __str__(self):
         return f"{self.user.username} - {self.get_role_display()}"
+
+
+# ==========================================
+# 10. SYSTEM SETTINGS
+# ==========================================
+
+class SystemSettings(models.Model):
+
+    # Company Information
+    company_name = models.CharField(
+        max_length=200,
+        default="Ganesh Trade Concern",
+    )
+    owner_name = models.CharField(
+        max_length=150,
+        default="Ganesh Pudasaini",
+    )
+    address = models.TextField(
+        default="Anbukhaireni, Tanahun, Nepal",
+        blank=True,
+    )
+    phone = models.CharField(max_length=20, blank=True)
+    email = models.EmailField(blank=True)
+    pan_number = models.CharField(max_length=50, blank=True)
+
+    # Inventory Preferences
+    default_unit = models.CharField(
+        max_length=20,
+        default="bottle",
+        choices=Product.BASE_UNIT_CHOICES,
+    )
+    units_per_carton = models.PositiveIntegerField(default=12)
+    low_stock_threshold = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        default=Decimal("24.00"),
+    )
+
+    # Invoice Preferences
+    invoice_prefix = models.CharField(max_length=20, default="INV")
+    starting_invoice_number = models.PositiveIntegerField(default=1)
+    currency = models.CharField(max_length=3, default="NPR")
+    show_company_details = models.BooleanField(default=True)
+    show_pan_number = models.BooleanField(default=True)
+
+    # Notification Preferences
+    notify_low_stock = models.BooleanField(default=True)
+    notify_out_of_stock = models.BooleanField(default=True)
+    notify_new_purchase = models.BooleanField(default=True)
+    notify_new_sale = models.BooleanField(default=True)
+
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "System Settings"
+        verbose_name_plural = "System Settings"
+
+    def __str__(self):
+        return "Ganesh Trade Concern System Settings"
+
+
+# ==========================================
+# 11. IN-APP NOTIFICATIONS
+# ==========================================
+
+class Notification(models.Model):
+
+    NOTIFICATION_TYPES = [
+        ("low_stock", "Low Stock"),
+        ("out_of_stock", "Out of Stock"),
+        ("purchase", "New Purchase"),
+        ("sale", "New Sale"),
+    ]
+
+    recipient = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="notifications",
+    )
+
+    notification_type = models.CharField(
+        max_length=20,
+        choices=NOTIFICATION_TYPES,
+    )
+
+    title = models.CharField(max_length=200)
+    message = models.TextField()
+
+    product = models.ForeignKey(
+        Product,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="notifications",
+    )
+
+    reference = models.CharField(
+        max_length=100,
+        blank=True,
+    )
+
+    is_read = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+
+    def __str__(self):
+        return f"{self.title} - {self.recipient.username}"

@@ -605,7 +605,9 @@ export default function Reports() {
 
                   <YAxis
                     tickFormatter={(value) =>
-                      `${Math.round(value / 1000)}k`
+                      value >= 1000
+                        ? `${(value / 1000).toFixed(1)}k`
+                        : formatNumber(value)
                     }
                   />
 
@@ -824,12 +826,18 @@ export default function Reports() {
                       <td className="px-4 py-4">
                         <span
                           className={`rounded-full px-3 py-1 text-xs font-medium ${
-                            product.is_low_stock
-                              ? 'bg-amber-50 text-amber-700'
-                              : 'bg-green-50 text-green-700'
+                            product.current_stock <= 0
+                              ? 'bg-red-50 text-red-700'
+                              : product.is_low_stock
+                                ? 'bg-amber-50 text-amber-700'
+                                : 'bg-green-50 text-green-700'
                           }`}
                         >
-                          {product.is_low_stock ? 'Low Stock' : 'Available'}
+                          {product.current_stock <= 0
+                            ? 'Out of Stock'
+                            : product.is_low_stock
+                              ? 'Low Stock'
+                              : 'Available'}
                         </span>
                       </td>
                     </tr>

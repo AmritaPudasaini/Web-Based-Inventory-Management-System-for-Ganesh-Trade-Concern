@@ -1,4 +1,7 @@
-
+from decimal import Decimal, InvalidOperation
+from rest_framework.generics import RetrieveUpdateAPIView
+from django.db import transaction
+from django.db.models import ProtectedError
 from django.db.models import ProtectedError
 
 from rest_framework import viewsets
@@ -15,7 +18,10 @@ from .models import (
     Product,
     Purchase,
     Sale,
+    StockMovement,
     Supplier,
+    SystemSettings,
+    UserProfile,
 )
 
 from .permissions import InventoryRolePermission
@@ -29,6 +35,7 @@ from .serializers import (
     SaleSerializer,
     SupplierSerializer,
     UserSerializer,
+    SystemSettingsSerializer,
 )
 
 from .services import (
@@ -100,6 +107,10 @@ class DashboardViewSet(viewsets.ViewSet):
 # STOCK
 # ==========================================
 
+# ==========================================
+# STOCK
+# ==========================================
+
 class StockViewSet(viewsets.ViewSet):
     permission_classes = [InventoryRolePermission]
 
@@ -129,6 +140,174 @@ class StockViewSet(viewsets.ViewSet):
             })
 
         return Response(data)
+
+    # --------------------------------------
+    # STOCK MOVEMENT HISTORY
+    # GET /api/stock/movements/
+    # --------------------------------------
+
+    @action(detail=False, methods=["get"])
+    def movements(self, request):
+        movements = StockMovement.objects.select_related(
+            "product"
+        ).all()
+
+        product_id = request.query_params.get("product_id")
+        movement_type = request.query_params.get("movement_type")
+
+        if product_id:
+            try:
+                product_id = int(product_id)
+            except (TypeError, ValueError):
+                raise ValidationError({
+                    "product_id": "Enter a valid product ID."
+                })
+
+            movements = movements.filter(
+                product_id=product_id
+            )
+
+        if movement_type:
+            valid_types = dict(
+                StockMovement.MOVEMENT_TYPES
+            )
+
+            if movement_type not in valid_types:
+                raise ValidationError({
+                    "movement_type": "Invalid movement type."
+                })
+
+            movements = movements.filter(
+                movement_type=movement_type
+            )
+
+        data = []
+
+        for movement in movements:
+            data.append({
+                "id": movement.id,
+                "product_id": movement.product_id,
+                "product_name": movement.product.name,
+                "sku": movement.product.sku,
+                "movement_type": movement.movement_type,
+                "movement_label": movement.get_movement_type_display(),
+                "quantity": movement.quantity,
+                "reference": movement.reference,
+                "notes": movement.notes,
+                "created_at": movement.created_at,
+            })
+
+        return Response(data)
+
+    # --------------------------------------
+    # STOCK ADJUSTMENT
+    # POST /api/stock/adjustments/
+    # --------------------------------------
+
+    @action(
+        detail=False,
+        methods=["post"],
+        url_path="adjustments"
+    )
+    def adjustments(self, request):
+        product_id = request.data.get("product_id")
+        movement_type = request.data.get("movement_type")
+        raw_quantity = request.data.get("quantity")
+
+        if not product_id:
+            raise ValidationError({
+                "product_id": "Product is required."
+            })
+
+        try:
+            product_id = int(product_id)
+        except (TypeError, ValueError):
+            raise ValidationError({
+                "product_id": "Enter a valid product ID."
+            })
+
+        if movement_type not in [
+            "adjustment_in",
+            "adjustment_out",
+        ]:
+            raise ValidationError({
+                "movement_type": (
+                    "Choose adjustment_in or adjustment_out."
+                )
+            })
+
+        try:
+            quantity = Decimal(str(raw_quantity))
+        except (InvalidOperation, TypeError, ValueError):
+            raise ValidationError({
+                "quantity": "Enter a valid quantity."
+            })
+
+        if not quantity.is_finite() or quantity <= 0:
+            raise ValidationError({
+                "quantity": "Quantity must be greater than zero."
+            })
+
+        reference = str(
+            request.data.get("reference", "")
+        ).strip()
+
+        notes = str(
+            request.data.get("notes", "")
+        ).strip()
+
+        if len(reference) > 100:
+            raise ValidationError({
+                "reference": "Reference cannot exceed 100 characters."
+            })
+
+        with transaction.atomic():
+            product = Product.objects.select_for_update().filter(
+                id=product_id
+            ).first()
+
+            if product is None:
+                raise ValidationError({
+                    "product_id": "Product not found."
+                })
+
+            current_stock = get_stock_balance(product)
+
+            if (
+                movement_type == "adjustment_out"
+                and quantity > current_stock
+            ):
+                raise ValidationError({
+                    "quantity": (
+                        f"Insufficient stock. "
+                        f"Available stock: {current_stock} "
+                        f"{product.base_unit}."
+                    )
+                })
+
+            movement = StockMovement.objects.create(
+                product=product,
+                movement_type=movement_type,
+                quantity=quantity,
+                reference=reference,
+                notes=notes,
+            )
+
+        return Response({
+            "message": "Stock adjustment recorded successfully.",
+            "movement": {
+                "id": movement.id,
+                "product_id": product.id,
+                "product_name": product.name,
+                "movement_type": movement.movement_type,
+                "movement_label": movement.get_movement_type_display(),
+                "quantity": movement.quantity,
+                "reference": movement.reference,
+                "notes": movement.notes,
+                "created_at": movement.created_at,
+            },
+            "current_stock": get_stock_balance(product),
+        }, status=201)
 
 
 # ==========================================
@@ -367,3 +546,18 @@ class CurrentUserView(APIView):
         return Response(
             UserSerializer(request.user).data
         )
+
+# ==========================================
+# SYSTEM SETTINGS
+# ==========================================
+
+class SystemSettingsView(RetrieveUpdateAPIView):
+
+    serializer_class = SystemSettingsSerializer
+    permission_classes = [InventoryRolePermission]
+
+    def get_object(self):
+        settings, created = SystemSettings.objects.get_or_create(
+            pk=1
+        )
+        return settings

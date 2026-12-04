@@ -281,3 +281,41 @@ def complete_sale(sale_id):
     sale.save(update_fields=["status"])
 
     return sale
+
+
+@transaction.atomic
+def adjust_stock(product_id, movement_type, quantity, reference="", notes=""):
+    """
+    Records a manual stock adjustment and updates the
+    calculated stock balance through StockMovement.
+    """
+
+    product = Product.objects.select_for_update().get(
+        id=product_id
+    )
+
+    if movement_type not in ["adjustment_in", "adjustment_out"]:
+        raise ValueError("Invalid stock adjustment type.")
+
+    quantity = Decimal(str(quantity))
+
+    if quantity <= 0:
+        raise ValueError("Adjustment quantity must be greater than zero.")
+
+    current_stock = get_stock_balance(product)
+
+    if movement_type == "adjustment_out" and quantity > current_stock:
+        raise ValueError(
+            f"Insufficient stock for {product.name}. "
+            f"Available stock: {current_stock}."
+        )
+
+    movement = StockMovement.objects.create(
+        product=product,
+        movement_type=movement_type,
+        quantity=quantity,
+        reference=reference,
+        notes=notes,
+    )
+
+    return movement
