@@ -474,6 +474,7 @@ class ProductSerializer(serializers.ModelSerializer):
             "category_name",
             "base_unit",
             "units_per_carton",
+            "low_stock_threshold",
             "purchase_price",
             "selling_price",
             "description",

@@ -62,7 +62,7 @@ async function loadData() {
       purchasePrice: Number(product.purchase_price),
       sellingPrice: Number(product.selling_price),
       stock: stockByProduct.get(product.id) ?? 0,
-      lowStockThreshold: Number(product.low_stock_threshold ?? 0),,
+      lowStockThreshold: Number(product.low_stock_threshold ?? 0),
     }))
 
     setProducts(formattedProducts)
