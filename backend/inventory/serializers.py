@@ -17,6 +17,7 @@ from .models import (
     SaleItem,
     UserProfile,
     SystemSettings,
+    Notification,
 )
 
 
@@ -620,3 +621,37 @@ class SystemSettingsSerializer(serializers.ModelSerializer):
                 "Currency must be NPR, INR, or USD."
             )
         return value
+
+
+# ==========================================
+# NOTIFICATION SERIALIZER
+# ==========================================
+
+class NotificationSerializer(serializers.ModelSerializer):
+
+    notification_label = serializers.CharField(
+        source="get_notification_type_display",
+        read_only=True,
+    )
+
+    product_name = serializers.CharField(
+        source="product.name",
+        read_only=True,
+        allow_null=True,
+    )
+
+    class Meta:
+        model = Notification
+        fields = [
+            "id",
+            "notification_type",
+            "notification_label",
+            "title",
+            "message",
+            "product",
+            "product_name",
+            "reference",
+            "is_read",
+            "created_at",
+        ]
+        read_only_fields = fields

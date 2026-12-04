@@ -3,7 +3,7 @@ from rest_framework.generics import RetrieveUpdateAPIView
 from django.db import transaction
 from django.db.models import ProtectedError
 from django.db.models import ProtectedError
-
+from django.contrib.auth import get_user_model
 from rest_framework import viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
@@ -22,6 +22,7 @@ from .models import (
     Supplier,
     SystemSettings,
     UserProfile,
+    Notification,
 )
 
 from .permissions import InventoryRolePermission
@@ -36,6 +37,7 @@ from .serializers import (
     SupplierSerializer,
     UserSerializer,
     SystemSettingsSerializer,
+    NotificationSerializer,
 )
 
 from .services import (
@@ -44,7 +46,77 @@ from .services import (
     complete_sale,
 )
 
+# ==========================================
+# NOTIFICATION HELPERS
+# ==========================================
 
+def create_notification(
+    notification_type,
+    title,
+    message,
+    product=None,
+    reference="",
+):
+    settings_obj = SystemSettings.objects.filter(pk=1).first()
+
+    if settings_obj is None:
+        return
+
+    preference_map = {
+        "low_stock": "notify_low_stock",
+        "out_of_stock": "notify_out_of_stock",
+        "purchase": "notify_new_purchase",
+        "sale": "notify_new_sale",
+    }
+
+    preference = preference_map.get(notification_type)
+
+    if not preference or not getattr(settings_obj, preference):
+        return
+
+    User = get_user_model()
+
+    recipients = User.objects.filter(is_active=True)
+
+    Notification.objects.bulk_create([
+        Notification(
+            recipient=user,
+            notification_type=notification_type,
+            title=title,
+            message=message,
+            product=product,
+            reference=reference,
+        )
+        for user in recipients
+    ])
+
+
+def create_stock_notification(product, previous_stock, current_stock, reference=""):
+    if current_stock <= 0 and previous_stock > 0:
+        create_notification(
+            notification_type="out_of_stock",
+            title="Out of Stock",
+            message=f"{product.name} is now out of stock.",
+            product=product,
+            reference=reference,
+        )
+
+    elif (
+        product.low_stock_threshold > 0
+        and previous_stock > product.low_stock_threshold
+        and 0 < current_stock <= product.low_stock_threshold
+    ):
+        create_notification(
+            notification_type="low_stock",
+            title="Low Stock Alert",
+            message=(
+                f"{product.name} has reached low stock. "
+                f"Remaining stock: {current_stock} {product.base_unit}."
+            ),
+            product=product,
+            reference=reference,
+        )
+        
 # ==========================================
 # DASHBOARD
 # ==========================================
@@ -352,10 +424,19 @@ class PurchaseViewSet(viewsets.ModelViewSet):
                 "detail": str(error)
             })
 
+        create_notification(
+            notification_type="purchase",
+            title="New Purchase Completed",
+            message=(
+                f"Purchase {purchase.invoice_number} "
+                f"has been completed successfully."
+            ),
+            reference=str(purchase.invoice_number),
+        )
+
         return Response(
             self.get_serializer(purchase).data
         )
-
     @action(detail=True, methods=["post"])
     def cancel(self, request, pk=None):
         purchase = self.get_object()
@@ -407,6 +488,11 @@ class SaleViewSet(viewsets.ModelViewSet):
     def complete(self, request, pk=None):
         sale = self.get_object()
 
+        previous_stock = {
+            item.product_id: get_stock_balance(item.product)
+            for item in sale.items.select_related("product").all()
+        }
+
         try:
             sale = complete_sale(sale.id)
 
@@ -414,6 +500,27 @@ class SaleViewSet(viewsets.ModelViewSet):
             raise ValidationError({
                 "detail": str(error)
             })
+
+        create_notification(
+            notification_type="sale",
+            title="New Sale Completed",
+            message=(
+                f"Sale {sale.invoice_number} "
+                f"has been completed successfully."
+            ),
+            reference=str(sale.invoice_number),
+        )
+
+        for product_id, old_stock in previous_stock.items():
+            product = Product.objects.get(id=product_id)
+            new_stock = get_stock_balance(product)
+
+            create_stock_notification(
+                product=product,
+                previous_stock=old_stock,
+                current_stock=new_stock,
+                reference=str(sale.invoice_number),
+            )
 
         return Response(
             self.get_serializer(sale).data
@@ -561,3 +668,57 @@ class SystemSettingsView(RetrieveUpdateAPIView):
             pk=1
         )
         return settings
+
+
+# ==========================================
+# NOTIFICATIONS
+# ==========================================
+
+class NotificationViewSet(viewsets.ReadOnlyModelViewSet):
+
+    serializer_class = NotificationSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        return Notification.objects.filter(
+            recipient=self.request.user
+        ).select_related("product")
+
+    @action(detail=False, methods=["get"])
+    def unread_count(self, request):
+        count = self.get_queryset().filter(
+            is_read=False
+        ).count()
+
+        return Response({
+            "unread_count": count
+        })
+
+    @action(
+        detail=True,
+        methods=["post"],
+        url_path="mark-read"
+    )
+    def mark_read(self, request, pk=None):
+        notification = self.get_object()
+
+        notification.is_read = True
+        notification.save(update_fields=["is_read"])
+
+        return Response({
+            "message": "Notification marked as read."
+        })
+
+    @action(
+        detail=False,
+        methods=["post"],
+        url_path="mark-all-read"
+    )
+    def mark_all_read(self, request):
+        self.get_queryset().filter(
+            is_read=False
+        ).update(is_read=True)
+
+        return Response({
+            "message": "All notifications marked as read."
+        })

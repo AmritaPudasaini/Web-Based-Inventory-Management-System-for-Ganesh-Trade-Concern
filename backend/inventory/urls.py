@@ -5,6 +5,7 @@ from rest_framework.routers import DefaultRouter
 from .views import (
     CategoryViewSet,
     DashboardViewSet,
+    NotificationViewSet,
     SupplierViewSet,
     CustomerViewSet,
     ProductViewSet,
@@ -28,6 +29,7 @@ router.register("purchases", PurchaseViewSet, basename="purchase")
 router.register("sales", SaleViewSet, basename="sale")
 router.register("stock", StockViewSet, basename="stock")
 router.register("dashboard", DashboardViewSet, basename="dashboard")
+router.register("notifications", NotificationViewSet, basename="notification")
 
 
 urlpatterns = [
