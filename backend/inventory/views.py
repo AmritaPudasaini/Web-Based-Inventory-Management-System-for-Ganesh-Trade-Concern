@@ -1,16 +1,18 @@
+
 from decimal import Decimal, InvalidOperation
-from rest_framework.generics import RetrieveUpdateAPIView
+
+from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.db.models import ProtectedError
-from django.db.models import ProtectedError
-from django.contrib.auth import get_user_model
+
 from rest_framework import viewsets
+from rest_framework.authtoken.models import Token
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
+from rest_framework.generics import RetrieveUpdateAPIView
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from rest_framework.authtoken.models import Token
 
 from .models import (
     Category,
@@ -21,7 +23,6 @@ from .models import (
     StockMovement,
     Supplier,
     SystemSettings,
-    UserProfile,
     Notification,
 )
 
@@ -45,6 +46,7 @@ from .services import (
     complete_purchase,
     complete_sale,
 )
+
 
 # ==========================================
 # NOTIFICATION HELPERS
@@ -91,7 +93,12 @@ def create_notification(
     ])
 
 
-def create_stock_notification(product, previous_stock, current_stock, reference=""):
+def create_stock_notification(
+    product,
+    previous_stock,
+    current_stock,
+    reference="",
+):
     if current_stock <= 0 and previous_stock > 0:
         create_notification(
             notification_type="out_of_stock",
@@ -111,12 +118,14 @@ def create_stock_notification(product, previous_stock, current_stock, reference=
             title="Low Stock Alert",
             message=(
                 f"{product.name} has reached low stock. "
-                f"Remaining stock: {current_stock} {product.base_unit}."
+                f"Remaining stock: {current_stock} "
+                f"{product.base_unit}."
             ),
             product=product,
             reference=reference,
         )
-        
+
+
 # ==========================================
 # DASHBOARD
 # ==========================================
@@ -143,7 +152,6 @@ class DashboardViewSet(viewsets.ViewSet):
             ):
                 low_stock_count += 1
 
-        # Staff receives limited dashboard information.
         if request.user.profile.role == "staff":
             return Response({
                 "total_products": products.count(),
@@ -151,7 +159,6 @@ class DashboardViewSet(viewsets.ViewSet):
                 "low_stock_count": low_stock_count,
             })
 
-        # Owner and Manager receive full dashboard information.
         return Response({
             "total_products": products.count(),
             "total_categories": Category.objects.filter(
@@ -174,10 +181,6 @@ class DashboardViewSet(viewsets.ViewSet):
             "low_stock_count": low_stock_count,
         })
 
-
-# ==========================================
-# STOCK
-# ==========================================
 
 # ==========================================
 # STOCK
@@ -262,7 +265,9 @@ class StockViewSet(viewsets.ViewSet):
                 "product_name": movement.product.name,
                 "sku": movement.product.sku,
                 "movement_type": movement.movement_type,
-                "movement_label": movement.get_movement_type_display(),
+                "movement_label": (
+                    movement.get_movement_type_display()
+                ),
                 "quantity": movement.quantity,
                 "reference": movement.reference,
                 "notes": movement.notes,
@@ -365,6 +370,16 @@ class StockViewSet(viewsets.ViewSet):
                 notes=notes,
             )
 
+        # Check whether the adjustment caused low or zero stock.
+        new_stock = get_stock_balance(product)
+
+        create_stock_notification(
+            product=product,
+            previous_stock=current_stock,
+            current_stock=new_stock,
+            reference=reference,
+        )
+
         return Response({
             "message": "Stock adjustment recorded successfully.",
             "movement": {
@@ -372,13 +387,15 @@ class StockViewSet(viewsets.ViewSet):
                 "product_id": product.id,
                 "product_name": product.name,
                 "movement_type": movement.movement_type,
-                "movement_label": movement.get_movement_type_display(),
+                "movement_label": (
+                    movement.get_movement_type_display()
+                ),
                 "quantity": movement.quantity,
                 "reference": movement.reference,
                 "notes": movement.notes,
                 "created_at": movement.created_at,
             },
-            "current_stock": get_stock_balance(product),
+            "current_stock": new_stock,
         }, status=201)
 
 
@@ -437,6 +454,7 @@ class PurchaseViewSet(viewsets.ModelViewSet):
         return Response(
             self.get_serializer(purchase).data
         )
+
     @action(detail=True, methods=["post"])
     def cancel(self, request, pk=None):
         purchase = self.get_object()
@@ -654,20 +672,20 @@ class CurrentUserView(APIView):
             UserSerializer(request.user).data
         )
 
+
 # ==========================================
 # SYSTEM SETTINGS
 # ==========================================
 
 class SystemSettingsView(RetrieveUpdateAPIView):
-
     serializer_class = SystemSettingsSerializer
     permission_classes = [InventoryRolePermission]
 
     def get_object(self):
-        settings, created = SystemSettings.objects.get_or_create(
+        settings_obj, created = SystemSettings.objects.get_or_create(
             pk=1
         )
-        return settings
+        return settings_obj
 
 
 # ==========================================
@@ -675,7 +693,6 @@ class SystemSettingsView(RetrieveUpdateAPIView):
 # ==========================================
 
 class NotificationViewSet(viewsets.ReadOnlyModelViewSet):
-
     serializer_class = NotificationSerializer
     permission_classes = [IsAuthenticated]
 

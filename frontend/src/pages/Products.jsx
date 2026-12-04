@@ -16,6 +16,7 @@ const emptyForm = {
   category: '',
   baseUnit: 'bottle',
   cartonSize: '12',
+  lowStockThreshold: '5',
   purchasePrice: '',
   sellingPrice: '',
 }
@@ -61,6 +62,7 @@ async function loadData() {
       purchasePrice: Number(product.purchase_price),
       sellingPrice: Number(product.selling_price),
       stock: stockByProduct.get(product.id) ?? 0,
+      lowStockThreshold: Number(product.low_stock_threshold ?? 0),,
     }))
 
     setProducts(formattedProducts)
@@ -106,8 +108,10 @@ useEffect(() => {
     category: String(product.categoryId),
     baseUnit: product.baseUnit,
     cartonSize: String(product.cartonSize),
+    lowStockThreshold: String(product.lowStockThreshold),
     purchasePrice: String(product.purchasePrice),
     sellingPrice: String(product.sellingPrice),
+
   })
 
     setEditingId(product.id)
@@ -127,8 +131,10 @@ async function handleSubmit(e) {
       category: Number(formData.category),
       base_unit: formData.baseUnit,
       units_per_carton: Number(formData.cartonSize),
+      low_stock_threshold: Number(formData.lowStockThreshold),
       purchase_price: Number(formData.purchasePrice),
       selling_price: Number(formData.sellingPrice),
+
     }
 
     if (editingId !== null) {
@@ -474,18 +480,23 @@ async function handleSubmit(e) {
 
                 <div>
                   <label className="mb-2 block text-sm font-medium text-slate-700">
-                    Units per Carton *
+                    Low Stock Threshold (Bottle)
                   </label>
 
                   <input
                     required
-                    min="1"
+                    min="0"
                     type="number"
-                    name="cartonSize"
-                    value={formData.cartonSize}
+                    name="lowStockThreshold"
+                    value={formData.lowStockThreshold}
                     onChange={handleChange}
+                    placeholder="e.g. 5"
                     className="w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-blue-500"
                   />
+
+                  <p className="mt-1 text-xs text-slate-500">
+                    Generate a low-stock alert when stock reaches this quantity.
+                  </p>
                 </div>
 
                 <div>
