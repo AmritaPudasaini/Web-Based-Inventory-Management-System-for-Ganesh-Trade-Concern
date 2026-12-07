@@ -235,34 +235,56 @@ export default function Purchases() {
     setForm((previous) => ({ ...previous, [name]: value }))
   }
 
-  const handleItemChange = (index, field, value) => {
-    setForm((previous) => {
-      const updatedItems = previous.items.map((item, itemIndex) =>
-        itemIndex === index ? { ...item, [field]: value } : item,
+  
+const handleItemChange = (index, field, value) => {
+  setForm((previous) => {
+    const updatedItems = previous.items.map((item, itemIndex) =>
+      itemIndex === index ? { ...item, [field]: value } : item,
+    )
+
+    const product = products.find(
+      (entry) => entry.id === Number(updatedItems[index].productId),
+    )
+
+    if (field === 'productId') {
+      const selectedProduct = products.find(
+        (entry) => entry.id === Number(value),
       )
 
-      if (field === 'productId') {
-        const product = products.find((entry) => entry.id === Number(value))
-        updatedItems[index] = {
-          ...updatedItems[index],
-          purchaseUnit: product?.baseUnit === 'bottle' ? 'carton' : product?.baseUnit || '',
-          unitPrice: product ? String(product.purchasePrice) : '',
-        }
-      }
+      const purchaseUnit =
+        selectedProduct?.baseUnit === 'bottle'
+          ? 'carton'
+          : selectedProduct?.baseUnit || ''
 
-      if (field === 'purchaseUnit') {
-        const product = products.find(
-          (entry) => entry.id === Number(updatedItems[index].productId),
-        )
-        if (product && value !== 'carton' && value === product.baseUnit) {
-          // Keep the product's configured base-unit purchase price as the default.
-          updatedItems[index].unitPrice = String(product.purchasePrice)
-        }
-      }
+      const conversionFactor =
+        purchaseUnit === 'carton' && selectedProduct?.baseUnit === 'bottle'
+          ? selectedProduct.unitsPerCarton
+          : 1
 
-      return { ...previous, items: updatedItems }
-    })
-  }
+      updatedItems[index] = {
+        ...updatedItems[index],
+        purchaseUnit,
+        unitPrice: selectedProduct
+          ? String(selectedProduct.purchasePrice * conversionFactor)
+          : '',
+      }
+    }
+
+    if (field === 'purchaseUnit' && product) {
+      const conversionFactor =
+        value === 'carton' && product.baseUnit === 'bottle'
+          ? product.unitsPerCarton
+          : 1
+
+      updatedItems[index].unitPrice = String(
+        product.purchasePrice * conversionFactor,
+      )
+    }
+
+    return { ...previous, items: updatedItems }
+  })
+}
+
 
   const addItem = () => {
     setForm((previous) => ({

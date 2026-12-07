@@ -297,34 +297,60 @@ export default function Sales() {
     }))
   }
 
-  const handleItemChange = (index, field, value) => {
-    setForm((previous) => {
-      const updatedItems = [...previous.items]
+  
+const handleItemChange = (index, field, value) => {
+  setForm((previous) => {
+    const updatedItems = [...previous.items]
 
-      updatedItems[index] = {
-        ...updatedItems[index],
-        [field]: value,
-      }
+    const currentItem = {
+      ...updatedItems[index],
+      [field]: value,
+    }
 
-      if (field === 'productId') {
-        const product = products.find(
-          (item) => item.id === Number(value),
-        )
+    const product = products.find(
+      (item) => item.id === Number(
+        field === 'productId' ? value : currentItem.productId
+      ),
+    )
 
-        updatedItems[index].unitPrice = product
-          ? String(product.sellingPrice)
-          : ''
+    if (field === 'productId') {
+      const defaultUnit =
+        product?.baseUnit === 'bottle'
+          ? 'carton'
+          : product?.baseUnit || ''
 
-        updatedItems[index].saleUnit =
-          product?.baseUnit === 'bottle' ? 'carton' : product?.baseUnit || ''
-      }
+      currentItem.saleUnit = defaultUnit
 
-      return {
-        ...previous,
-        items: updatedItems,
-      }
-    })
-  }
+      const conversionFactor =
+        defaultUnit === 'carton'
+          ? product?.unitsPerCarton || 1
+          : 1
+
+      currentItem.unitPrice = product
+        ? String(product.sellingPrice * conversionFactor)
+        : ''
+    }
+
+    if (field === 'saleUnit' && product) {
+      const conversionFactor =
+        value === 'carton' && product.baseUnit === 'bottle'
+          ? product.unitsPerCarton
+          : 1
+
+      currentItem.unitPrice = String(
+        product.sellingPrice * conversionFactor
+      )
+    }
+
+    updatedItems[index] = currentItem
+
+    return {
+      ...previous,
+      items: updatedItems,
+    }
+  })
+}
+
 
   const addItem = () => {
     setForm((previous) => ({
